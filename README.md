@@ -1,0 +1,238 @@
+# Article Radar
+
+Every day hundreds of new papers appear on arXiv and in the journals of your field, and only a handful are worth
+your time. **Article Radar reads them all and shows you those first.**
+
+It collects the new papers from arXiv and from the scientific journals you follow, ranks them by how close they are
+to **your** interests, and underlines the key sentence of each abstract so you can skim fast. It learns from a few
+papers you like (the *seeds*) and from your 👍 / 👎 votes, and can send you the best ones every day by Telegram or
+email. Everything runs on your own computer, with a small web page as the interface: no account, no cloud, no LLM.
+
+It is inspired by **[Scholar Inbox](https://www.scholar-inbox.com/)** (University of Tübingen), a free service
+that recommends papers in the same spirit; see *Credits* at the end.
+
+## Requirements
+Windows 10 or 11 and [Python](https://www.python.org/downloads/) 3.10 or newer ("Add python.exe to PATH" ticked
+when installing). About 3 GB of disk for the Python packages and the model. The first start needs the internet.
+
+## Quick start (Windows)
+1. Double-click **`run.bat`**. The first time it installs what it needs (a few minutes) and opens the app in the
+   browser.
+2. A **welcome page** shows the settings the author uses, already filled in. Change what you like:
+   - your arXiv categories (`quant-ph`);
+   - a few **papers you like**: paste their arXiv IDs or links, 5–10 is a good start;
+   - ☑ check for new papers **every day at 12:00**, also with the app closed;
+   - ☑ fetch new papers every time the app opens;
+   - ☑ put an Article Radar icon on the desktop.
+
+   Press **Start**. Nothing is installed before that. The first download takes a few minutes, because it also
+   downloads the language model, once.
+3. **Vote** on the papers in **New**: 👍 Interesting or 👎 Not interested. That is all: the order improves with
+   every vote, and new papers arrive by themselves.
+
+Next time, open the app from the desktop icon (or `run.bat`). Everything can be changed later in **Settings**.
+
+## Everyday use
+- **New**: the papers that reached the radar in the last day, best match first. **Unvoted**: the older papers you
+  have not voted on yet; they wait there until you do. **⏭ Move to Unvoted** sends a paper there without a vote
+  ("not now"): it does not change the ranking, and the digest leaves it out.
+- **Liked**, **Discarded**, **Seeds**: what you voted and the papers you started from. **Archive**: everything stored.
+- **Fetch new** downloads the latest papers at once; a progress bar shows how far it is.
+- The drop-down next to it changes the order (best match, newest, oldest, worst match); the search box looks in
+  titles, abstracts and authors of the open tab.
+- In every abstract the **key sentence**, the one that says what the paper does ("We present…", "Here we
+  report…"), is underlined, to skim faster.
+- **Low matches**: papers scoring below 5 (out of 100) skip New and wait in Unvoted. Nothing is hidden. Settings
+  changes the number; 0 puts every new paper in New.
+
+When you close the browser window the app quits by itself (a download in progress is finished first).
+
+## Settings
+| Setting | What it does | Default |
+|---|---|---|
+| Categories | the arXiv categories to follow | `quant-ph` |
+| Journals | the journals to follow, through [OpenAlex](https://openalex.org); search and add them in Settings | a list of physics and optics journals |
+| Seeds | papers you like: paste arXiv IDs or links | (from the welcome page) |
+| Daily automatic fetch | a Windows task that fetches every day, even with the app closed; if the PC was off, it runs when it is on again | every day at 12:00 |
+| When the app starts | run Fetch new every time the app opens | on |
+| New tab | how many days a paper stays in New | 1 |
+| Low matches | below this score a paper goes to Unvoted | 5 |
+| Digest | the best new papers by Telegram and/or email, after the daily fetch | on, 5 papers a day (starts once a channel is set up) |
+| Desktop icon | makes the desktop icon again, e.g. if you deleted it | |
+| Phone | the radar on your phone, see below | off |
+| Backfill | downloads older papers (1–36 months) into the archive; safe to repeat | |
+| OpenAlex API key | optional and free (openalex.org/settings/api): 10 times more journal requests per day | |
+
+### Digest by Telegram or email
+The digest lists the papers with the best match, like the Scholar Inbox digest: score, source and date, title as a
+link, authors. It is sent right after the daily automatic fetch, once every N days. Papers you voted on, seeds and
+papers already sent are left out. With a **minimum match** above 0 a quiet day sends nothing.
+- **Telegram:** create a bot with @BotFather, paste its token, write any message to the bot, press *Detect chat id*.
+- **Email:** your provider's SMTP server (for Gmail: `smtp.gmail.com`, 587, STARTTLS, with an "app password").
+- **Send a test digest now** tries your settings. Untick a channel to pause it and keep its settings.
+
+### On the phone
+The radar keeps running on this PC and the phone opens its page through **Tailscale**, a free private network that
+links only your own devices (nothing is opened to the internet).
+1. Settings > Phone: tick **Keep Article Radar running in the background**. It then starts with Windows, with a
+   red radar icon next to the clock (click: open; right click: Fetch new now, Quit), and it does not quit when you
+   close the browser. No administrator rights needed.
+2. Install Tailscale ([tailscale.com/download](https://tailscale.com/download)) on the PC and on the phone, signed in
+   with the same account. In the Tailscale admin console (DNS page) switch on **MagicDNS** and **HTTPS certificates**.
+3. Settings > Phone: tick **Share it on my phone**. The address appears there, like
+   `https://your-pc.your-tailnet.ts.net:8443` (port 8443, because News Radar, if you use it, has the plain address).
+4. On the phone open that address in Chrome, then menu > **Add to Home screen**: Article Radar gets its own icon and
+   a layout for the small screen.
+
+The PC must be on. PC and phone share one radar: a vote on one counts on the other too. After an update of the
+app, quit it from the icon and start it again, so that the server loads the new version.
+
+## How it works
+1. **Download.** Fetch new gets the recent papers from arXiv (your categories) and from your journals (OpenAlex).
+   Missing abstracts are looked up on Semantic Scholar and arXiv. A journal paper and its arXiv preprint become one
+   entry.
+2. **Embedding.** Title and abstract of every paper become one vector of 384 numbers, with a small sentence-embedding
+   model that runs on your computer (`BAAI/bge-small-en-v1.5`, through sentence-transformers). Papers on similar
+   topics get similar vectors. A paper without abstract is embedded from its title.
+3. **Learning what you like.** The positive examples are your seeds and your 👍; the negative ones your 👎 (a seed you
+   discard counts as negative). The score (0–100) is computed again from all of them every time a list is loaded, so
+   each vote counts at once. There are two stages:
+   - **At the start: similarity.** The average vector of your positive examples is your "interest profile"; every
+     paper is scored by its cosine similarity to it (scaled to 0–100). Your 👎 are kept but not used yet: with few
+     examples, subtracting them made the ranking worse.
+   - **From 120 examples on (at least 5 👍 and 5 👎): a classifier.** A logistic regression (scikit-learn, classes
+     balanced, C = 10) is trained on the vectors of all your positive and negative examples, and the score is its
+     probability that you like the paper. Now your 👎 matter too: it learns what you do *not* want, not only what you do.
+
+   The switch point and the settings come from a benchmark on the rating histories of 80 real Scholar Inbox users:
+   with fewer examples a classifier learns noise and ranks worse than plain similarity. The approach (text embeddings
+   plus a simple per-user classifier on your ratings) follows the one Scholar Inbox describes in its paper; the
+   embedding model is a smaller one, to run fast on a laptop.
+4. **Key sentence.** A small classifier learns the role of each sentence of an abstract (task, problem, idea, result)
+   from the sentences labelled by Scholar Inbox, and the most likely "idea" is underlined. It runs in the background,
+   about 4 abstracts per second; without network it falls back on phrases like "we present / here we".
+
+What leaves your computer: the requests for papers to arXiv, OpenAlex and Semantic Scholar; once, at the first start,
+the download of the model (Hugging Face) and of the Scholar Inbox sentence data (GitHub); and the digest, if you set
+one up, to Telegram or your email server. Your seeds and votes never leave your computer.
+
+## Your data
+Everything lives in `data/` (not in the repository):
+
+| File | What it is |
+|---|---|
+| `papers.db` | all papers, embeddings, votes and seeds |
+| `seeds.csv`, `feedback.csv` | your seeds and your votes, editable by hand (switch tab or reload the page to import edits) |
+| `journals.csv` | the journals to follow (`enabled`, `name`, `id`, `days`), editable by hand |
+| `abstract_sentences.csv`, `highlighter.pkl` | the Scholar Inbox sentence data and the classifier for the key sentence |
+| `auto_fetch.log` | one line per automatic fetch (and digest) |
+
+**Backup.** `backup_data.bat` copies `seeds.csv`, `feedback.csv` and `journals.csv` into `databackup/`, to keep on a
+cloud drive or in a **private** fork of this repository (your votes are personal: never in a public one). To restore, copy them back into `data/` and start the app; see
+`databackup/README.md`. Without `papers.db` you lose only the papers you never voted on: Fetch and Backfill bring
+most of them back.
+
+`config.json` holds your settings, keys and passwords. It and `data/` are in `.gitignore`: **never commit them**.
+
+## Details
+<details><summary>How far back each journal is searched (<code>days</code> in journals.csv)</summary>
+
+arXiv announces a paper at most about 4 days after it was submitted, so every download looks back at least 5 days.
+
+For journals the delay is the one of OpenAlex, which creates the record of a paper some time after its publication
+date: PRL, PRA or Nature are there within a day or two, while journals that date papers by issue (the 1st of the
+month) can be added up to a month later. With one general window about 10% of the journal papers were missed, so each
+journal has its own look-back, in the `days` column of `journals.csv`:
+- **It is measured automatically** the first time a journal is downloaded: a random sample of up to 200 of its papers
+  published 270 to 40 days ago, the delay that covers 99% of them **plus 1 day**, between 5 and 120 days (30 days for
+  a journal with fewer than 25 papers). On papers not used for the measure, these windows catch 99.9% of the papers.
+- **No extra margin for holidays**: tested on Christmas 2025, Easter and August, a longer window recovers nothing. The
+  few papers missed at Christmas are dated *1 January* and created by OpenAlex months later: press **Backfill** in
+  March or April to bring them back.
+- Clear the cell to measure again, or type your own number. Journals that OpenAlex fills in months late and in blocks
+  (IEEE Transactions on Quantum Engineering...) need a **Backfill** now and then.
+</details>
+
+<details><summary>Fast every day, deep once a week</summary>
+
+- **Every download** is short: arXiv 5 days, each journal its own `days` (about 60 OpenAlex requests, half a minute).
+- **Missed days are caught up**: if a download fails or does not run (PC off), the next one adds the missed days, up
+  to 60 (`data/download_state.json`); for longer breaks use Backfill.
+- **Once a week the automatic task does a deep pass**: every journal 200 days back and arXiv 14 days (about 300
+  OpenAlex requests, 3-5 minutes, in the scheduled task so you do not wait for it).
+- Only one download runs at a time (`data/download.lock`).
+</details>
+
+<details><summary>The daily task by hand</summary>
+
+The welcome page and Settings > *Install / update daily task* create a Windows scheduled task that runs
+`fetch_now.py`. If Windows answers "Access is denied", right-click `install_daily_task.bat` and choose **Run as
+administrator** (`install_daily_task.bat 08:30` for another time); `remove_daily_task.bat` removes it. A failed
+install is logged in `data/task_install.log`.
+</details>
+
+<details><summary>Python environment</summary>
+
+`run.bat` creates the environment in `C:\arxiv-radar-venv`, a short path, because Windows limits paths to 260
+characters and torch has deeply nested files. The desktop icon starts the app without a console window. To keep the
+app running after the browser is closed without the phone setup, set `"quit_on_close": false` in `config.json`.
+</details>
+
+## Credits
+Article Radar is an independent project, inspired by **[Scholar Inbox](https://www.scholar-inbox.com/)**, the paper
+recommendation platform of Andreas Geiger's group at the University of Tübingen. Its ideas (content-based ranking from
+your ratings, the digest, the underlined key sentence) are re-implemented here from the paper and the public data; no
+Scholar Inbox code is used, as it is not published. **Many thanks to the Scholar Inbox team** for the idea, for
+describing it so clearly, and for publishing their data: without it this project would rank worse and would not
+underline anything. If Article Radar is useful in your work, please cite their paper:
+
+> Markus Flicke, Glenn Angrabeit, Madhav Iyengar, Vitalii Protsenko, Illia Shakun, Jovan Cicvaric, Bora Kargi,
+> Haoyu He, Lukas Schuler, Lewin Scholz, Kavyanjali Agnihotri, Yong Cao, Andreas Geiger.
+> **Scholar Inbox: Personalized Paper Recommendations for Scientists.** In *Proceedings of the 63rd Annual Meeting
+> of the Association for Computational Linguistics (Volume 3: System Demonstrations)*, pages 307–317, Vienna, Austria,
+> 2025. [ACL Anthology](https://aclanthology.org/2025.acl-demo.30/) · [arXiv:2504.08385](https://arxiv.org/abs/2504.08385)
+
+```bibtex
+@inproceedings{flicke2025scholarinbox,
+  title     = {Scholar Inbox: Personalized Paper Recommendations for Scientists},
+  author    = {Flicke, Markus and Angrabeit, Glenn and Iyengar, Madhav and Protsenko, Vitalii and Shakun, Illia and
+               Cicvaric, Jovan and Kargi, Bora and He, Haoyu and Schuler, Lukas and Scholz, Lewin and
+               Agnihotri, Kavyanjali and Cao, Yong and Geiger, Andreas},
+  booktitle = {Proceedings of the 63rd Annual Meeting of the Association for Computational Linguistics (Volume 3: System Demonstrations)},
+  pages     = {307--317},
+  address   = {Vienna, Austria},
+  publisher = {Association for Computational Linguistics},
+  year      = {2025},
+  url       = {https://aclanthology.org/2025.acl-demo.30/},
+  eprint    = {2504.08385},
+  archivePrefix = {arXiv}
+}
+```
+
+**Data used** (downloaded at run time, not in this repository):
+[avg-dev/scholar_inbox_datasets](https://github.com/avg-dev/scholar_inbox_datasets), licence **CC BY-NC-ND 4.0**.
+The rating histories were used once, offline, to choose when the classifier takes over; `abstract_sentences.csv`
+(2538 labelled sentences) trains the key-sentence classifier on your PC. Because of the licence neither the data nor
+the trained classifier are distributed here.
+
+**Also built on**, with thanks:
+- **arXiv**: thank you to arXiv for use of its open access interoperability ([arXiv API](https://info.arxiv.org/help/api/)).
+  Article Radar is not affiliated with or endorsed by arXiv.
+- **[OpenAlex](https://openalex.org)**, the open index of scholarly works, for the journal papers: J. Priem,
+  H. Piwowar, R. Orr, *OpenAlex: A fully-open index of scholarly works, authors, venues, institutions, and concepts*,
+  [arXiv:2205.01833](https://arxiv.org/abs/2205.01833) (2022).
+- **[Semantic Scholar](https://www.semanticscholar.org)** (Allen Institute for AI), for the missing abstracts.
+- The embedding model **[BAAI/bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5)**: S. Xiao, Z. Liu,
+  P. Zhang, N. Muennighoff, D. Lian, J.-Y. Nie, *C-Pack: Packed Resources For General Chinese Embeddings*, SIGIR 2024,
+  [arXiv:2309.07597](https://arxiv.org/abs/2309.07597).
+- **[sentence-transformers](https://www.sbert.net)**: N. Reimers, I. Gurevych, *Sentence-BERT: Sentence Embeddings
+  using Siamese BERT-Networks*, EMNLP 2019, [arXiv:1908.10084](https://arxiv.org/abs/1908.10084).
+- [Flask](https://flask.palletsprojects.com), [scikit-learn](https://scikit-learn.org), [PyTorch](https://pytorch.org),
+  [pystray](https://github.com/moses-palmer/pystray), and [Tailscale](https://tailscale.com) for the phone.
+
+## License
+Article Radar is free software: you can redistribute it and/or modify it under the terms of the
+**GNU General Public License, version 3** (see [`LICENSE`](LICENSE)). It comes with no warranty.
+
+The licence covers this code only. The Scholar Inbox data keep their own licence (CC BY-NC-ND 4.0, see *Credits*)
+and are not part of the repository.

@@ -1,0 +1,434 @@
+[
+ {
+  "name": "ACM Transactions on Quantum Computing",
+  "id": "S4210170170",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "ACS Photonics",
+  "id": "S135184319",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Advanced Quantum Technologies",
+  "id": "S4210190593",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Annalen der Physik",
+  "id": "S194691280",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Annals of Physics",
+  "id": "S173877794",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "APL Photonics",
+  "id": "S4210226744",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "APL Quantum",
+  "id": "S5407036145",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "AVS Quantum Science",
+  "id": "S4210216161",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Chinese Physics B",
+  "id": "S33442941",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Chinese Physics Letters",
+  "id": "S110033974",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Communications in Theoretical Physics",
+  "id": "S165969127",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Communications Physics",
+  "id": "S4210200995",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Entropy",
+  "id": "S195231649",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "EPJ Quantum Technology",
+  "id": "S2737382968",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Europhysics Letters (EPL)",
+  "id": "S161185981",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Foundations of Physics",
+  "id": "S16904162",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "IEEE Transactions on Quantum Engineering",
+  "id": "S4210182817",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "International Journal of Theoretical Physics",
+  "id": "S194044894",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Journal of Lightwave Technology",
+  "id": "S2307745",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Journal of Mathematical Physics",
+  "id": "S158241587",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Journal of Physics A Mathematical and Theoretical",
+  "id": "S79244937",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Journal of the Optical Society of America B",
+  "id": "S64486668",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Laser & Photonics Review",
+  "id": "S95928045",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Laser Physics Letters",
+  "id": "S163399160",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Light Science & Applications",
+  "id": "S2498964232",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Materials for Quantum Technology",
+  "id": "S4210227371",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Nanophotonics",
+  "id": "S2737520951",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Nature",
+  "id": "S137773608",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Nature Communications",
+  "id": "S64187185",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Nature Photonics",
+  "id": "S120392215",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Nature Physics",
+  "id": "S156274416",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Nature Reviews Physics",
+  "id": "S4210234670",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "New Journal of Physics",
+  "id": "S148121101",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "npj Quantum Information",
+  "id": "S2738600312",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Optica",
+  "id": "S4210197940",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Optica Quantum",
+  "id": "S4387292973",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Optics Express",
+  "id": "S178776955",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Optics Letters",
+  "id": "S134390580",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Photonics Research",
+  "id": "S2764698263",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Physical Review A",
+  "id": "S164566984",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Physical Review Applied",
+  "id": "S2764453006",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Physical Review Letters",
+  "id": "S24807848",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Physical Review Research",
+  "id": "S4210240247",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Physical Review X",
+  "id": "S137042341",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Physics Letters A",
+  "id": "S104875562",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "PRX Quantum",
+  "id": "S4210195673",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Quantum",
+  "id": "S4210226432",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Quantum Engineering",
+  "id": "S4210208943",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Quantum Information and Computation",
+  "id": "S41034432",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Quantum Information Processing",
+  "id": "S92819544",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Quantum Machine Intelligence",
+  "id": "S4210217596",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Quantum Reports",
+  "id": "S4210211996",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Quantum Science and Technology",
+  "id": "S4210177720",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Reviews of Modern Physics",
+  "id": "S73260565",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "SciPost Physics",
+  "id": "S4210195687",
+  "enabled": true,
+  "mode": "all"
+ },
+ {
+  "name": "Applied Physics Letters",
+  "id": "S105243760",
+  "enabled": false,
+  "mode": "all"
+ },
+ {
+  "name": "Chinese Journal of Physics",
+  "id": "S169735585",
+  "enabled": false,
+  "mode": "all"
+ },
+ {
+  "name": "Classical and Quantum Gravity",
+  "id": "S171172751",
+  "enabled": false,
+  "mode": "all"
+ },
+ {
+  "name": "Communications in Mathematical Physics",
+  "id": "S100601982",
+  "enabled": false,
+  "mode": "all"
+ },
+ {
+  "name": "Journal of Applied Physics",
+  "id": "S187991544",
+  "enabled": false,
+  "mode": "all"
+ },
+ {
+  "name": "Journal of High Energy Physics",
+  "id": "S187585107",
+  "enabled": false,
+  "mode": "all"
+ },
+ {
+  "name": "Journal of Physics Condensed Matter",
+  "id": "S190924190",
+  "enabled": false,
+  "mode": "all"
+ },
+ {
+  "name": "Nano Letters",
+  "id": "S143846845",
+  "enabled": false,
+  "mode": "all"
+ },
+ {
+  "name": "Physica E Low-dimensional Systems and Nanostructures",
+  "id": "S23074404",
+  "enabled": false,
+  "mode": "all"
+ },
+ {
+  "name": "Physica Scripta",
+  "id": "S59012888",
+  "enabled": false,
+  "mode": "all"
+ },
+ {
+  "name": "Physical review. B",
+  "id": "S4210237713",
+  "enabled": false,
+  "mode": "all"
+ },
+ {
+  "name": "Physical review. D",
+  "id": "S4210238307",
+  "enabled": false,
+  "mode": "all"
+ },
+ {
+  "name": "Physical review. E",
+  "id": "S4210235286",
+  "enabled": false,
+  "mode": "all"
+ },
+ {
+  "name": "Science",
+  "id": "S3880285",
+  "enabled": false,
+  "mode": "all"
+ },
+ {
+  "name": "Science Advances",
+  "id": "S2737427234",
+  "enabled": false,
+  "mode": "all"
+ },
+ {
+  "name": "Science China Physics Mechanics and Astronomy",
+  "id": "S4210185936",
+  "enabled": false,
+  "mode": "all"
+ },
+ {
+  "name": "The Journal of Chemical Physics",
+  "id": "S77047749",
+  "enabled": false,
+  "mode": "all"
+ }
+]

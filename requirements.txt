@@ -1,0 +1,7 @@
+flask>=2.0
+arxiv
+numpy
+scikit-learn
+torch>=2.1
+sentence-transformers
+pystray

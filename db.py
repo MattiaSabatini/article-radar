@@ -1,0 +1,63 @@
+"""Access to the local SQLite database."""
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+
+DB_PATH = Path(__file__).parent / "data" / "papers.db"
+
+
+@contextmanager
+def db():
+    DB_PATH.parent.mkdir(exist_ok=True)
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def init():
+    with db() as c:
+        c.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS papers(
+                id TEXT PRIMARY KEY,
+                title TEXT, authors TEXT, abstract TEXT,
+                published TEXT, categories TEXT, url TEXT,
+                embedding BLOB
+            );
+            CREATE TABLE IF NOT EXISTS votes(
+                paper_id TEXT PRIMARY KEY,
+                label INTEGER NOT NULL,          -- 1 = liked, -1 = discarded
+                ts TEXT DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS seeds(     -- starting papers, always positive
+                paper_id TEXT PRIMARY KEY,
+                ts TEXT DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS digest_sent(  -- papers already in a digest: never sent twice
+                paper_id TEXT PRIMARY KEY,
+                sent_on TEXT
+            );
+            """
+        )
+        # columns added later (journals support); also upgrades existing databases
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(papers)")}
+        for col, ddl in (
+            ("source", "TEXT DEFAULT 'arxiv'"),   # 'arxiv' or 'journal'
+            ("journal", "TEXT"),
+            ("doi", "TEXT"),
+            ("arxiv_id", "TEXT"),                 # arXiv version of a journal paper, if known
+            ("abs_tries", "INTEGER DEFAULT 0"),   # attempts to find a missing abstract
+            # when the paper reached the radar. The New tab is based on this, not on the submission date:
+            # arXiv announces a paper a day or more after it was submitted
+            ("added", "TEXT"),
+            ("hl", "TEXT"),                       # key sentence of the abstract, see highlight.py
+            ("later", "TEXT"),                    # when you moved it from New to Unvoted without voting
+        ):
+            if col not in cols:
+                c.execute(f"ALTER TABLE papers ADD COLUMN {col} {ddl}")
+        # papers stored before this column existed: the best guess is their own date
+        c.execute("UPDATE papers SET added = published WHERE added IS NULL")

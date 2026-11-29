@@ -1,0 +1,13 @@
+# secrets and personal settings: never commit
+config.json
+
+# your own data: database, seeds, votes, journal choices, logs
+data/
+
+# your backup copies: personal, keep them out of a public repository
+databackup/*.csv
+
+# environments and caches
+.venv/
+__pycache__/
+*.pyc

@@ -1,0 +1,870 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Article Radar</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#9b0014">
+<link rel="icon" href="/static/icon-192.png">
+<link rel="apple-touch-icon" href="/static/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --text: #1c2026; --muted: #6a7280;
+    --line: #e1e4e9; --accent: #2f5fd0; --good: #1f9d55; --bad: #d64545; --tag: #eef1f6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14161a; --card: #1d2026; --text: #e6e8ec; --muted: #8d95a3;
+      --line: #2c313a; --accent: #6b93f0; --good: #3ec27a; --bad: #ee6a6a; --tag: #272c35;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.5 system-ui, "Segoe UI", sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--card);
+           border-bottom: 1px solid var(--line); padding: 12px 20px; }
+  /* three rows: title + tabs + Settings / Fetch new + sort + source + search + count / summary */
+  .bar { display: flex; flex-direction: column; gap: 8px; }
+  .row1, .row2 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+  .row1 { justify-content: space-between; }
+  .hl { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .row2 input[type=search] { min-width: 220px; flex: 0 1 300px; }
+  h1 { font-size: 18px; margin: 0 12px 0 0; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+  /* New, Liked, Discarded, Seeds, Archive and Settings are one group: exactly one is selected */
+  .tab { font: inherit; cursor: pointer; border-radius: 8px; padding: 6px 12px;
+         border: 1px solid var(--line); background: var(--card); color: var(--text); }
+  .tab:hover { border-color: var(--accent); }
+  .tab.on { border-color: var(--accent); color: var(--accent); background: var(--tag); font-weight: 600; }
+  button.act, .card button { font: inherit; cursor: pointer; border-radius: 8px;
+         border: 1px solid var(--line); background: var(--card); color: var(--text);
+         padding: 6px 12px; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  /* Fetch new looks like the tabs: plain when idle, highlighted while a download runs */
+  #update:hover { border-color: var(--accent); }
+  #update.running { border-color: var(--accent); color: var(--accent); background: var(--tag); font-weight: 600; opacity: 1; }
+  .spacer { flex: 1; }
+  .meta { color: var(--muted); font-size: 13px; }
+  main { max-width: 900px; margin: 0 auto; padding: 16px 20px 60px; }
+  [hidden] { display: none !important; }
+  .panel { background: var(--card); border: 1px solid var(--line);
+           border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; }
+  .panelhead { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .panelhead .btns { display: flex; gap: 8px; }
+  .panel label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--muted); }
+  .panel h3 { margin: 18px 0 2px; font-size: 14px; }
+  input, textarea, select { font: inherit; padding: 6px 8px; border-radius: 6px;
+         border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+  .panel input[type=text], .panel textarea { width: 100%; }
+  .row { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
+  #banner { padding: 8px 12px; border-radius: 8px; margin-bottom: 12px;
+            background: var(--card); border: 1px solid var(--line); display: none; }
+  #banner.err { border-color: var(--bad); color: var(--bad); }
+  /* progress bar of Fetch new */
+  #progress { margin: -6px 0 12px; display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
+  #progress[hidden] { display: none; }
+  #progress .bar { flex: 1; height: 8px; border-radius: 4px; background: var(--tag); overflow: hidden; }
+  #progress .fill { height: 100%; width: 0; background: var(--accent); border-radius: 4px; transition: width .6s ease; }
+  .jlist { max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; margin-top: 6px; }
+  .jrow { display: flex; gap: 8px; align-items: center; padding: 4px 10px; border-bottom: 1px solid var(--line); }
+  .jrow:last-child { border-bottom: 0; }
+  .jrow .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .jrow.off .name { color: var(--muted); text-decoration: line-through; }
+  .jrow select { padding: 2px 4px; font-size: 13px; }
+  .jrow .x { cursor: pointer; color: var(--muted); border: 0; background: none; font-size: 16px; }
+  .found { display: flex; gap: 8px; align-items: center; padding: 4px 0; font-size: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+          padding: 14px 16px; margin-bottom: 12px; display: flex; gap: 14px;
+          transition: opacity .25s, transform .25s; }
+  .card.gone { opacity: 0; transform: translateX(30px); }
+  .score { flex: none; width: 46px; text-align: center; font-weight: 600;
+           font-size: 17px; color: var(--accent); }
+  .score small { display: block; font-weight: 400; font-size: 11px; color: var(--muted); }
+  .body { flex: 1; min-width: 0; }
+  .title { font-weight: 600; color: var(--text); text-decoration: none; }
+  .title:hover { color: var(--accent); }
+  .sub { font-size: 13px; color: var(--muted); margin: 2px 0 6px; }
+  .tag { display: inline-block; font-size: 12px; background: var(--tag); border-radius: 5px;
+         padding: 0 6px; margin-right: 6px; color: var(--text); }
+  .tag.warn { color: var(--muted); font-style: italic; }
+  .abs { font-size: 14px; color: var(--text); opacity: .9; }
+  .abs.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+               overflow: hidden; }
+  /* the key sentence of the abstract (what the paper does), underlined like on Scholar Inbox */
+  .abs mark { background: none; color: inherit; text-decoration: underline; text-decoration-color: var(--accent);
+              text-decoration-thickness: 2px; text-underline-offset: 3px; }
+  .more { color: var(--accent); cursor: pointer; font-size: 13px; background: none;
+          border: 0; padding: 0; }
+  .votes { display: flex; gap: 8px; margin-top: 10px; }
+  .votes .up:hover, .votes .up.on { border-color: var(--good); color: var(--good); }
+  .votes .down:hover, .votes .down.on { border-color: var(--bad); color: var(--bad); }
+  .empty { text-align: center; color: var(--muted); padding: 50px 0; }
+  #more { display: none; margin: 8px auto 0; }
+  /* on a phone: compact header (tabs in one scrollable line), big buttons for the thumb */
+  @media (max-width: 640px) {
+    header { padding: 8px 10px; position: static; }   /* scrolls away with the page: more room to read */
+    h1 { display: none; }
+    .row1 { flex-wrap: nowrap; }
+    .hl { flex: 1; min-width: 0; }
+    .tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+    .tab { flex: none; }
+    button, select, input { min-height: 40px; }
+    .row2 select { flex: 1 1 40%; min-width: 0; }      /* sort and source side by side */
+    .row2 input[type=search] { flex: 1 1 100%; min-width: 0; }
+    main { padding: 10px 8px 60px; }
+    .card { padding: 12px; gap: 10px; }
+    .score { width: 34px; font-size: 15px; }
+    .votes { flex-wrap: wrap; }
+    .votes button { flex: 1 1 auto; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <div class="row1">
+      <div class="hl">
+        <h1>Article Radar</h1>
+        <div class="tabs">
+          <button class="tab on" data-view="new">New</button>
+          <button class="tab" data-view="unvoted" title="Papers not voted yet that are no longer new">Unvoted</button>
+          <button class="tab" data-view="liked">Liked</button>
+          <button class="tab" data-view="disliked">Discarded</button>
+          <button class="tab" data-view="seeds">Seeds</button>
+          <button class="tab" data-view="archive">Archive</button>
+        </div>
+      </div>
+      <button class="tab" id="settingsBtn" data-view="settings" title="Settings, journals and seeds">Settings</button>
+    </div>
+    <div class="row2">
+      <button class="act" id="update">Fetch new</button>
+      <select id="sort" title="Order of the list in every tab" autocomplete="off">  <!-- the app always opens on Best match first -->
+        <option value="date">Newest first</option><option value="date_asc">Oldest first</option>
+        <option value="score" selected>Best match first</option><option value="score_asc">Worst match first</option>
+      </select>
+      <select id="jfilter" title="Show only one source"></select>
+      <input type="search" id="q" placeholder="Search title, abstract or authors…" hidden>
+      <span class="meta" id="count"></span>
+    </div>
+    <div class="meta" id="info"></div>
+  </div>
+</header>
+
+<main>
+  <div id="banner"></div>
+  <div id="progress" hidden><div class="bar"><div class="fill" id="progressFill"></div></div><span id="progressText"></span></div>
+  <!-- first start: the author's settings, filled in, to confirm or change (POST /api/setup) -->
+  <section class="panel" id="setup" hidden>
+    <h3 style="margin-top:4px">Welcome to Article Radar</h3>
+    <div class="meta">It finds the new papers that match your interests. Check these settings (you can change them later in Settings) and press Start.</div>
+    <label>arXiv categories, separated by commas</label>
+    <input type="text" id="setupCats">
+    <label>Papers you like: arXiv IDs or links, one per line (5–10 is a good start; you can add more later)</label>
+    <textarea id="setupSeeds" rows="4" placeholder="2401.01234&#10;https://arxiv.org/abs/2310.05678"></textarea>
+    <label style="display:flex;gap:6px;align-items:center;color:var(--text)">
+      <input type="checkbox" id="setupDaily" checked> Check for new papers every day at
+      <input type="time" id="setupTime" style="width:auto"> (a Windows task: it works with the app closed)</label>
+    <label style="display:flex;gap:6px;align-items:center;color:var(--text)">
+      <input type="checkbox" id="setupOnStart" checked> Fetch new papers every time the app opens</label>
+    <label style="display:flex;gap:6px;align-items:center;color:var(--text)">
+      <input type="checkbox" id="setupDesktop" checked> Put an Article Radar icon on the desktop</label>
+    <div class="row" style="margin-top:12px;align-items:center">
+      <button class="act primary" id="setupStart">Start</button>
+      <span class="meta">The first download takes a few minutes: it also downloads the language model, once.</span>
+    </div>
+  </section>
+  <!-- first use: shown until there is a seed or a liked paper -->
+  <section class="panel" id="welcome" hidden>
+    <h3 style="margin-top:4px">Welcome to Article Radar</h3>
+    <ol style="margin:6px 0; padding-left:20px">
+      <li><b>Tell it what you like</b>: in <a href="#" id="welcomeSettings">Settings &gt; Seeds</a> paste the arXiv IDs or links of a few
+        papers you like (5–10 is a good start). Your arXiv category is <b id="welcomeCats"></b>; change it in Settings if needed.</li>
+      <li><b>Vote</b> on the papers in New: 👍 Interesting or 👎 Not interested. The order learns from every vote.</li>
+      <li>That is all: press <b>Fetch new</b> for new papers whenever you like (the daily check, at <b id="welcomeTime"></b>, is
+        in Settings). In Settings you can also add a daily digest by Telegram or email, and the phone.</li>
+    </ol>
+  </section>
+
+  <section class="panel" id="settingsPanel" hidden>
+    <div class="panelhead">
+      <b>Settings, journals and seeds</b>
+      <div class="btns">
+        <button class="act primary" id="saveCfg">Save settings</button>
+      </div>
+    </div>
+
+    <h3>New tab</h3>
+    <label>
+      A paper stays in <b>New</b> for this many days after it reached the radar; then, if you have not voted on it,
+      it moves to <b>Unvoted</b>, where it waits until you do. Nothing is lost: every paper you have not voted on
+      is in one of the two.
+    </label>
+    <div class="row">
+      <span class="meta">Keep papers in New for</span>
+      <input id="newDays" type="number" min="1" max="365" style="width:80px"><span class="meta">days</span>
+    </div>
+
+    <h3>Low matches</h3>
+    <label>
+      Papers you have not voted on whose match score is <b>below</b> this number skip <b>New</b> and go straight to
+      <b>Unvoted</b>, and are never sent in the digest. Nothing is hidden: you find them in Unvoted and in the Archive.
+      The ranking keeps learning from your votes, so the right value changes over time. 0 = every new paper in New.
+    </label>
+    <div class="row">
+      <span class="meta">Send to Unvoted the papers with a match below</span>
+      <input id="hideBelow" type="number" min="0" max="100" style="width:80px"><span class="meta">(0 = none)</span>
+    </div>
+
+    <h3>arXiv</h3>
+    <label>
+      Categories (comma-separated, e.g. quant-ph, cs.LG). The download always looks back at least 5 days, because arXiv
+      announces a paper a day or more after it was submitted (up to three days for the end of the week); papers already
+      stored are skipped.
+    </label>
+    <div class="row">
+      <input type="text" id="cats" style="flex:1">
+    </div>
+
+    <h3>Journals</h3>
+    <label>
+      Tick the journals you care about: <b>every</b> new paper of a ticked journal is downloaded with <b>Fetch new</b>,
+      with no keyword filter. The ranking decides what is relevant to you. Untick a journal to skip it, or remove it with ×.
+    </label>
+    <div class="row" style="margin-top:6px">
+      <input type="text" id="jfind" placeholder="Filter this list…" style="flex:1">
+      <button class="act" id="jreload" title="Read journals.csv again, after editing it by hand">Reload from file</button>
+    </div>
+    <div class="jlist" id="jlist"></div>
+    <label>Journals file (hand-editable): columns <b>enabled</b> (1 = download, 0 = skip), <b>name</b>, <b>id</b>, and the
+      <b>days</b>: how far back each download looks for that journal (some journals are added to OpenAlex weeks after their
+      publication date). It is measured automatically the first time the journal is downloaded; clear the cell to measure it again.
+      To add a journal by hand write a row with just its name or ISSN and leave the id empty.</label>
+    <input type="text" id="jfile" readonly onclick="this.select()">
+
+    <label>Add any journal from OpenAlex by name</label>
+    <div class="row">
+      <input type="text" id="jq" placeholder="e.g. Quantum Information Processing" style="flex:1">
+      <button class="act" id="jsearch">Search</button>
+    </div>
+    <label>Or discover journals by topic: the ones that published the most papers on it in the last 2 years</label>
+    <div class="row">
+      <input type="text" id="jtopic" placeholder="e.g. quantum, photonics, cryptography, quantum key distribution" style="flex:1">
+      <button class="act" id="jdiscover">Discover</button>
+    </div>
+    <div class="jlist" id="jresults" style="display:none"></div>
+
+    <label>
+      Backfill: download older papers into the archive, from <b>both</b> arXiv (your categories) and your journals.
+      It can take many minutes: arXiv allows one request every 3 seconds. Papers already stored are skipped.
+    </label>
+    <div class="row">
+      <select id="months">
+        <option value="1">last month</option><option value="3" selected>last 3 months</option>
+        <option value="6">last 6 months</option><option value="12">last 12 months</option>
+      </select>
+      <button class="act" id="backfill">Backfill</button>
+    </div>
+
+    <h3>When the app starts</h3>
+    <label style="display:flex;gap:6px;align-items:center">
+      <input type="checkbox" id="fetchOnStart"> Run <b>Fetch new</b> by itself every time the app starts
+    </label>
+    <div class="meta">It runs in the background and the banner at the top shows its progress. If the automatic daily
+      fetch is running at that moment, this one is skipped (only one download runs at a time).</div>
+
+    <h3>Automatic daily fetch (app closed)</h3>
+    <label>
+      Runs <b>Fetch new</b> every day at the time you choose, <b>even when this app is closed</b>, using the
+      Windows Task Scheduler. The PC must be on and you signed in; if it was off at that time, the fetch runs
+      as soon as it is on again. When you open the app the new papers are already there.
+      Press <b>Install</b> again after changing the time.
+    </label>
+    <div class="row">
+      <span class="meta">Every day at</span>
+      <input type="time" id="autoTime" value="08:00">
+      <button class="act primary" id="taskInstall">Install / update daily task</button>
+      <button class="act" id="taskRemove">Remove task</button>
+    </div>
+    <div class="meta" id="taskInfo" style="margin-top:4px"></div>
+    <div class="meta" id="autoLast"></div>
+
+    <h3>Digest by email and Telegram</h3>
+    <label>
+      Sends the papers with the best match score, like the Scholar Inbox digest, right after the daily automatic
+      fetch (so it needs the daily task above), once every N days. Papers you voted on, and papers already sent
+      in a previous digest, are left out. Use email, Telegram or both.
+    </label>
+    <div class="row">
+      <label style="display:flex;gap:6px;align-items:center;margin:0">
+        <input type="checkbox" id="digEnabled"> Send the digest every
+      </label>
+      <input id="digEvery" type="number" min="1" max="365" style="width:70px">
+      <span class="meta">days, the best</span>
+      <input id="digTop" type="number" min="1" max="100" style="width:70px">
+      <span class="meta">papers, with a match of at least</span>
+      <input id="digMin" type="number" min="0" max="100" style="width:70px">
+      <span class="meta">(0 = no minimum)</span>
+    </div>
+    <label style="display:flex;gap:6px;align-items:center">
+      <input type="checkbox" id="emailOn"> <b>Send by email</b> <span class="meta">(untick to stop it and keep the settings below)</span>
+    </label>
+    <label>Email: send the digest to</label>
+    <input type="text" id="emailTo" placeholder="you@example.com">
+    <label>SMTP server of your email provider, port and security (for example Gmail: smtp.gmail.com, 587, STARTTLS, with an “app password”)</label>
+    <div class="row">
+      <input type="text" id="smtpHost" placeholder="smtp.example.com" style="flex:1">
+      <input id="smtpPort" type="number" min="1" max="65535" style="width:90px">
+      <select id="smtpSec">
+        <option value="starttls">STARTTLS (587)</option><option value="ssl">SSL (465)</option><option value="none">None</option>
+      </select>
+    </div>
+    <div class="row" style="margin-top:6px">
+      <input type="text" id="smtpUser" placeholder="user name (often your email address)" style="flex:1">
+      <input type="password" id="smtpPass" autocomplete="off" placeholder="password or app password" style="flex:1">
+    </div>
+
+    <label style="display:flex;gap:6px;align-items:center">
+      <input type="checkbox" id="telegramOn"> <b>Send by Telegram</b> <span class="meta">(untick to stop it and keep the settings below)</span>
+    </label>
+    <label>Telegram: create a bot with @BotFather and paste its token; write any message to your bot; then press <b>Detect chat id</b></label>
+    <div class="row">
+      <input type="password" id="tgToken" autocomplete="off" placeholder="bot token" style="flex:1">
+      <input type="text" id="tgChat" placeholder="chat id" style="width:170px">
+      <button class="act" id="tgDetect">Detect chat id</button>
+    </div>
+
+    <div class="row" style="margin-top:10px">
+      <button class="act" id="digTest">Send a test digest now</button>
+      <span class="meta">uses the settings above (they are saved first); it does not count as a real digest</span>
+    </div>
+    <div class="meta" id="digInfo" style="margin-top:4px"></div>
+    <div class="meta">The passwords and the token are stored in config.json on this PC, which is never uploaded to GitHub.</div>
+
+    <h3>Desktop icon</h3>
+    <div class="row" style="align-items:center">
+      <button class="act" id="deskIcon">Add the icon to the desktop</button>
+      <span class="meta" id="deskInfo"></span>
+    </div>
+    <div class="meta">Offered on the welcome page at the first start; use the button to add it now or if you deleted it. Double-click opens Article Radar.</div>
+
+    <h3>Phone (through Tailscale)</h3>
+    <div class="meta">These switches act at once, no need to press Save.</div>
+    <label style="display:flex;gap:6px;align-items:center">
+      <input type="checkbox" id="serverMode"> Keep Article Radar running in the background and start it with Windows
+      (an icon next to the clock; needed for the phone)</label>
+    <label style="display:flex;gap:6px;align-items:center">
+      <input type="checkbox" id="shareTs"> Share it on my phone through Tailscale (only your own devices can open it)</label>
+    <div class="meta" id="phoneInfo">Checking…</div>
+    <div class="meta" id="phoneMsg"></div>
+    <details style="margin-top:6px"><summary class="meta">How to set it up (once)</summary>
+      <ol class="meta" style="margin:6px 0 0; padding-left:20px">
+        <li>Tick <b>Keep Article Radar running in the background</b> above.</li>
+        <li>Install Tailscale on this PC and on the phone (<a href="https://tailscale.com/download" target="_blank" rel="noopener">tailscale.com/download</a>)
+          and sign in with the <b>same account</b> on both. It is free for personal use.</li>
+        <li>In the Tailscale admin console, <b>DNS</b> page: switch on <b>MagicDNS</b> and <b>HTTPS certificates</b>
+          (<a href="https://tailscale.com/kb/1153/enabling-https" target="_blank" rel="noopener">how</a>).</li>
+        <li>Tick <b>Share it on my phone</b> above: the address to open appears here. It ends in <b>:8443</b>,
+          because News Radar uses the plain address of this PC.</li>
+        <li>On the phone, with Tailscale connected, open that address in Chrome, then menu &gt; <b>Add to Home screen</b>.</li>
+      </ol>
+    </details>
+
+    <h3>Seeds</h3>
+    <label>Seed papers: paste arXiv IDs or links of papers you like (one per line)</label>
+    <textarea id="seedText" rows="3" placeholder="1706.03762&#10;https://arxiv.org/abs/2010.11929"></textarea>
+    <div style="margin-top:8px"><button class="act" id="addSeed">Add as seeds</button></div>
+    <label>Seeds file (hand-editable): columns <b>id</b>, <b>title</b></label>
+    <input type="text" id="seedsFile" readonly onclick="this.select()">
+    <label>Your votes file (hand-editable): columns <b>label</b> (1 = liked, -1 = discarded), <b>id</b>, <b>title</b></label>
+    <input type="text" id="fbFile" readonly onclick="this.select()">
+    <div class="meta" style="margin-top:6px">
+      To change a vote edit its label; to remove a vote (or a seed) delete its row; to add an arXiv paper
+      write a row with its id. Save the file, then switch tab or reload the page: your edits are imported.
+    </div>
+
+    <h3>OpenAlex API key</h3>
+    <label>
+      OpenAlex API key (optional, free). OpenAlex limits how many requests you can make per day; a free key gives 10 times more.
+      Create an account on openalex.org and copy the key from openalex.org/settings/api.
+    </label>
+    <div class="row">
+      <input type="password" id="okey" autocomplete="off" placeholder="paste your key here, or leave empty" style="flex:1">
+      <button class="act" id="okeycheck">Check budget</button>
+    </div>
+    <div class="meta" id="okeyinfo" style="margin-top:4px"></div>
+  </section>
+
+  <div id="list"></div>
+  <button class="act" id="more">Show more</button>
+</main>
+
+<script>
+let view = "new";
+let polling = null;
+let cfg = null;           // config as loaded from the server (journals list is edited in place)
+let offset = 0;           // paging in New and in the archive
+let total = 0;
+
+const $ = (id) => document.getElementById(id);
+const api = async (url, body) => {
+  const r = await fetch(url, body === undefined ? {} : {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  return r.json();
+};
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+
+function banner(msg, err) {
+  const b = $("banner");
+  b.textContent = msg || "";
+  b.className = err ? "err" : "";
+  b.style.display = msg ? "block" : "none";
+}
+
+/* ---------- settings: journals list ---------- */
+function renderJournals() {
+  const box = $("jlist");
+  box.innerHTML = "";
+  const f = $("jfind").value.trim().toLowerCase();
+  cfg.journals.forEach((j, idx) => {
+    if (f && !j.name.toLowerCase().includes(f)) return;
+    const row = el("div", "jrow" + (j.enabled ? "" : " off"));
+    const cb = el("input"); cb.type = "checkbox"; cb.checked = j.enabled;
+    cb.onchange = () => { j.enabled = cb.checked; renderJournals(); };
+    const name = el("span", "name", j.name);
+    if (j.days) {  // set in journals.csv, column "days": this journal is searched further back
+      const tag = el("span", "meta", `${j.days} d`); tag.title = "Looks back at least this many days (measured automatically; column “days” of journals.csv)";
+      name.append(" ", tag);
+    }
+    const x = el("button", "x", "×"); x.title = "Remove from the list";
+    x.onclick = () => { cfg.journals.splice(idx, 1); renderJournals(); };
+    row.append(cb, name, x);
+    box.appendChild(row);
+  });
+}
+
+// shows journals found on OpenAlex, each with an Add button (items: {name, id, detail})
+function showFound(items, error) {
+  const res = $("jresults");
+  res.style.display = "block";
+  res.innerHTML = "";
+  if (error) { res.textContent = error; return; }
+  if (!items.length) { res.textContent = "No journal found."; return; }
+  items.forEach((s) => {
+    const row = el("div", "jrow");
+    const have = () => cfg.journals.some((j) => j.id === s.id);
+    const add = el("button", "act", have() ? "In list" : "Add"); add.disabled = have();
+    add.onclick = () => {
+      cfg.journals.push({name: s.name, id: s.id, mode: "all", enabled: true});
+      renderJournals(); add.textContent = "In list"; add.disabled = true;
+    };
+    row.append(add, el("span", "name", s.name), el("span", "meta", s.detail));
+    res.appendChild(row);
+  });
+}
+
+async function searchJournal() {
+  showFound([], "Searching…");
+  const r = await api("/api/journals/search", {q: $("jq").value});
+  showFound(r.error ? [] : r.map((s) => ({
+    name: s.name, id: s.id, detail: `${s.issn || ""} · ${s.works} papers in total`})), r.error);
+}
+
+async function discoverJournals() {
+  showFound([], "Searching OpenAlex, this can take a few seconds…");
+  const r = await api("/api/journals/discover", {q: $("jtopic").value});
+  showFound(r.error ? [] : r.map((s) => ({
+    name: s.name, id: s.id, detail: `${s.papers} papers on this topic`})), r.error);
+}
+
+/* ---------- info / header ---------- */
+// The line under the controls, like in News Radar: "Mode: similarity · 0 👍 / 0 👎 · 356 papers stored".
+// The "Mode:" part is shown only until the classifier has taken over.
+const papersLabel = (n) => `${n} ${n === 1 ? "paper" : "papers"}`;
+function summaryText(i) {
+  const mode = i.mode === "classifier" ? "" : `Mode: ${i.mode} · `;
+  return `${mode}${i.seeds} ${i.seeds === 1 ? "seed" : "seeds"} · ${i.liked} 👍 / ${i.disliked} 👎 · ${papersLabel(i.papers)} stored`;
+}
+
+async function loadInfo() {
+  const i = await api("/api/info");
+  window.firstUse = !i.seeds && !i.liked;  // nothing to learn from yet: show how to start
+  window.setupShown = !!i.setup;            // first start: the welcome page replaces the list until Start
+  if (window.setupShown && !window.setupFilled) {
+    window.setupFilled = true;
+    $("setupCats").value = i.config.categories.join(", ");
+    $("setupTime").value = i.config.auto_fetch_time;
+    $("setupOnStart").checked = !!i.config.fetch_on_start;
+  }
+  $("setup").hidden = !window.setupShown || view === "settings";
+  $("list").hidden = view === "settings" || window.setupShown;
+  $("welcome").hidden = !window.firstUse || window.setupShown || view === "settings";
+  $("welcomeCats").textContent = i.config.categories.join(", ");
+  $("welcomeTime").textContent = i.config.auto_fetch_time;
+  $("info").textContent = summaryText(i);
+  $("info").title = "papers = all other stored papers, not counting the seeds";
+  $("fbFile").value = i.feedback_file;
+  $("seedsFile").value = i.seeds_file;
+  $("jfile").value = i.journals_file;
+  if (!cfg) {  // only the first time: later the list may hold edits you have not saved yet
+    cfg = i.config; cfg.journals = i.journals; renderJournals();
+  }
+  window.latestJournals = i.journals;  // what journals.csv holds right now (for “Reload from file”)
+  if (!$("cats").matches(":focus")) $("cats").value = i.config.categories.join(", ");
+  if (!$("hideBelow").matches(":focus")) $("hideBelow").value = i.config.hide_below_score;
+  if (!$("newDays").matches(":focus")) $("newDays").value = i.config.new_days;
+  if (!$("okey").matches(":focus")) $("okey").value = i.config.openalex_api_key || "";
+  if (!window.autoShown) {  // only once: later it may hold edits you have not saved yet
+    window.autoShown = true;
+    const c = i.config;
+    $("autoTime").value = c.auto_fetch_time; $("fetchOnStart").checked = !!c.fetch_on_start;
+    $("emailOn").checked = c.email_enabled !== false; $("telegramOn").checked = c.telegram_enabled !== false;
+    $("digEnabled").checked = c.digest_enabled; $("digEvery").value = c.digest_every_days; $("digTop").value = c.digest_top_n; $("digMin").value = c.digest_min_score;
+    $("emailTo").value = c.email_to;
+    $("smtpHost").value = c.smtp_host; $("smtpPort").value = c.smtp_port; $("smtpSec").value = c.smtp_security;
+    $("smtpUser").value = c.smtp_user; $("smtpPass").value = c.smtp_password;
+    $("tgToken").value = c.telegram_token; $("tgChat").value = c.telegram_chat_id;
+  }
+
+  const f = $("jfilter"), keep = f.value;
+  f.innerHTML = "";
+  [["", "All sources"], ["__arxiv__", "arXiv only"], ...i.journal_names.map((n) => [n, n])].forEach(([v, t]) => {
+    const o = el("option", "", t); o.value = v; f.appendChild(o);
+  });
+  f.value = keep;
+}
+
+/* ---------- paper cards ---------- */
+// The abstract with its key sentence underlined. Collapsed, the card shows three lines: if the key sentence
+// starts too far in to be seen there, the collapsed text starts from it ("… We present …").
+const HL_VISIBLE = 220;  // characters that roughly fit in the three collapsed lines
+function fillAbstract(box, p, open) {
+  box.textContent = "";
+  const a = p.abstract || "", hl = p.hl;
+  if (!hl) { box.textContent = a; return; }
+  const from = !open && hl[0] > HL_VISIBLE ? hl[0] : 0;
+  if (from) box.append("… ");
+  box.append(a.slice(from, hl[0]), el("mark", "", a.slice(hl[0], hl[1])), a.slice(hl[1]));
+}
+
+function card(p) {
+  const c = el("div", "card");
+
+  const score = el("div", "score", String(Math.round(p.score)));
+  score.appendChild(el("small", "", "match"));
+
+  const body = el("div", "body");
+  const t = el("a", "title", p.title);
+  t.href = p.url; t.target = "_blank"; t.rel = "noopener";
+
+  const sub = el("div", "sub");
+  if (p.journal) sub.appendChild(el("span", "tag", p.journal));
+  if (!p.has_abstract) sub.appendChild(el("span", "tag warn", "no abstract, ranked by title"));
+  sub.appendChild(document.createTextNode(
+    `${p.authors} · ${p.published.slice(0, 10)}${p.categories ? " · " + p.categories : ""}`));
+
+  const abs = el("div", "abs clamp");
+  fillAbstract(abs, p, false);
+  body.append(t, sub);
+  if (p.has_abstract) {
+    const more = el("button", "more", "show all");
+    more.onclick = () => {
+      const closed = abs.classList.toggle("clamp");
+      fillAbstract(abs, p, !closed);
+      more.textContent = closed ? "show all" : "collapse";
+    };
+    body.append(abs, more);
+  }
+
+  const votes = el("div", "votes");
+  const up = el("button", "up", "👍 Interesting");
+  const down = el("button", "down", "👎 Not interested");
+  const leave = () => {  // the card leaves this tab
+    c.classList.add("gone");
+    total = Math.max(0, total - 1); offset = Math.max(0, offset - 1);
+    $("count").textContent = papersLabel(total);
+    setTimeout(() => { c.remove(); checkEmpty(); }, 250);
+  };
+  const send = async (label, keepCard) => {
+    await api("/api/vote", {id: p.id, label});
+    if (keepCard) {
+      up.classList.toggle("on", label === 1); down.classList.toggle("on", label === -1);
+    } else {
+      leave();
+    }
+    loadInfo();
+  };
+  if (view === "new" || view === "unvoted") {
+    up.onclick = () => send(1); down.onclick = () => send(-1);
+    votes.append(up, down);
+    if (view === "new") {  // not now: waits in Unvoted, no vote, the ranking does not change
+      const later = el("button", "", "⏭ Move to Unvoted");
+      later.onclick = async () => { await api("/api/later", {id: p.id}); leave(); loadInfo(); };
+      votes.append(later);
+    }
+  } else if (view === "archive") {
+    if (p.seed) {
+      votes.appendChild(el("span", "tag", "seed"));
+    } else {
+      up.classList.toggle("on", p.vote === 1); down.classList.toggle("on", p.vote === -1);
+      up.onclick = () => send(up.classList.contains("on") ? 0 : 1, true);
+      down.onclick = () => send(down.classList.contains("on") ? 0 : -1, true);
+      votes.append(up, down);
+    }
+  } else if (view === "seeds") {
+    votes.appendChild(el("span", "tag", "seed"));  // seeds are edited in seeds.csv
+  } else {
+    const back = el("button", "", "↩ Remove vote"); back.onclick = () => send(0);
+    const flip = el("button", "", view === "liked" ? "👎 Move to discarded" : "👍 Move to liked");
+    flip.onclick = () => send(view === "liked" ? -1 : 1);
+    votes.append(flip, back);
+  }
+
+  body.append(votes);
+  c.append(score, body);
+  return c;
+}
+
+function checkEmpty() {
+  if (!$("list").children.length) {
+    const msg = {
+      archive: "No papers match.",
+      search: "No papers match the search in this tab.",
+      seeds: "No seeds yet. Add some in Settings.",
+      liked: "Nothing liked yet.",
+      disliked: "Nothing discarded yet.",
+      unvoted: "Nothing older waiting for a vote.",
+      new: "Nothing new in the last days. Older papers waiting for a vote are in Unvoted; press “Fetch new” for new ones.",
+    }[$("q").value.trim() ? "search" : view] || "Nothing to show. Add some seeds and press “Fetch new”.";
+    $("list").innerHTML = `<div class="empty">${msg}</div>`;
+  }
+}
+
+let loadSeq = 0;  // numbers the loads, so that only the most recent one draws the list
+async function load(append) {
+  if (view === "settings") { loadInfo(); return; }  // Settings is a page of its own, not a list
+  const mine = ++loadSeq;
+  const list = $("list");
+  if (!append) { list.innerHTML = ""; offset = 0; }
+  // the order and the source filter in the header apply to every tab; the search only to the archive
+  let url = `/api/papers?view=${view}&sort=${$("sort").value}&journal=${encodeURIComponent($("jfilter").value)}`;
+  url += `&q=${encodeURIComponent($("q").value)}`;  // the search works in every list
+  if (["archive", "new", "unvoted"].includes(view)) url += `&offset=${offset}`;
+  const r = await api(url);
+  if (mine !== loadSeq) return;  // a newer load started while this one waited: it will draw instead
+  r.papers.forEach((p) => list.appendChild(card(p)));
+  total = r.total; offset += r.papers.length;
+  $("more").style.display = (["archive", "new", "unvoted"].includes(view) && offset < total) ? "block" : "none";
+  $("count").textContent = papersLabel(r.total);  // papers in the current tab, with the source filter
+  checkEmpty();
+  loadInfo();
+}
+
+/* ---------- background jobs ---------- */
+async function poll() {
+  const s = await api("/api/status");
+  banner(s.error || (s.running ? "⏳ " + s.message : s.message), !!s.error);
+  ["update", "addSeed", "backfill"].forEach((id) => { $(id).disabled = s.running; });
+  $("update").classList.toggle("running", !!s.running);
+  showProgress(s);
+  if (!s.running) {
+    clearInterval(polling); polling = null;
+    if (!s.error) load();
+    if (s.background && !bgTimer) bgTimer = setTimeout(bgPoll, 10000);
+  }
+}
+// The bar under the banner while Fetch new runs: which step, and how far the whole download is.
+function showProgress(s) {
+  const on = !!s.running && s.progress !== null && s.progress !== undefined;
+  $("progress").hidden = !on;
+  if (!on) return;
+  const pct = Math.round(s.progress * 100);
+  $("progressFill").style.width = pct + "%";
+  $("progressText").textContent = `${s.step} · ${pct}%`;
+}
+// After a Fetch the missing abstracts are searched on arXiv in the background (slow: one request every 3 s).
+// Show how it goes without reloading the list; reload it once when it ends (new abstracts, new scores).
+let bgTimer = null;
+async function bgPoll() {
+  const s = await api("/api/status");
+  bgTimer = null;
+  if (s.running) { startPolling(); return; }
+  if (s.background) {
+    banner(`${s.message} · ⏳ ${s.background}`, false);
+    bgTimer = setTimeout(bgPoll, 10000);
+  } else {
+    banner(s.message, !!s.error);
+    load();
+  }
+}
+function startPolling() {
+  if (!polling) polling = setInterval(poll, 1000);
+  poll();
+}
+
+/* ---------- wiring ---------- */
+// Choosing a tab (including Settings) un-selects the others: exactly one is selected at a time.
+function showView(name) {
+  view = name;
+  document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b.dataset.view === name));
+  const settings = name === "settings";
+  $("settingsPanel").hidden = !settings;                       // Settings replaces the list...
+  $("welcome").hidden = settings || !window.firstUse || window.setupShown;
+  $("setup").hidden = settings || !window.setupShown;
+  $("list").hidden = settings;
+  if (settings) $("more").style.display = "none";
+  ["sort", "jfilter", "count"].forEach((id) => { $(id).hidden = settings; });  // ...and these only make sense for a list
+  $("q").hidden = settings;                                    // the search works in every list
+  banner("", false);
+  if (settings) { loadSchedule(); loadInfo(); loadPhone(); loadDesktop(); } else load();
+}
+document.querySelectorAll(".tab").forEach((b) => { b.onclick = () => showView(b.dataset.view); });
+$("more").onclick = () => load(true);
+$("q").oninput = () => { clearTimeout(window.searchTimer); window.searchTimer = setTimeout(() => load(), 300); };
+$("q").onkeydown = (e) => { if (e.key === "Enter") { clearTimeout(window.searchTimer); load(); } };
+$("jfilter").onchange = () => load();
+$("sort").onchange = () => load();
+$("update").onclick = async () => { await api("/api/update", {}); startPolling(); };
+$("backfill").onclick = async () => {
+  await save(true); await api("/api/backfill", {months: parseInt($("months").value, 10)}); startPolling();
+};
+$("addSeed").onclick = async () => {
+  const r = await api("/api/seed", {text: $("seedText").value});
+  if (r.error) { banner(r.error, true); return; }
+  $("seedText").value = ""; startPolling();
+};
+async function save(quiet) {
+  cfg = await api("/api/config", {  // the answer includes the journal list as saved in journals.csv
+    categories: $("cats").value.split(","), journals: cfg.journals,
+    openalex_api_key: $("okey").value, hide_below_score: $("hideBelow").value, new_days: $("newDays").value,
+    auto_fetch_time: $("autoTime").value || "08:00", fetch_on_start: $("fetchOnStart").checked,
+    digest_enabled: $("digEnabled").checked, digest_every_days: $("digEvery").value, digest_top_n: $("digTop").value, digest_min_score: $("digMin").value,
+    email_enabled: $("emailOn").checked, telegram_enabled: $("telegramOn").checked,
+    email_to: $("emailTo").value,
+    smtp_host: $("smtpHost").value, smtp_port: $("smtpPort").value, smtp_security: $("smtpSec").value,
+    smtp_user: $("smtpUser").value, smtp_password: $("smtpPass").value,
+    telegram_token: $("tgToken").value, telegram_chat_id: $("tgChat").value});
+  renderJournals();
+  if (!quiet) { banner("Settings saved", false); load(); }
+}
+$("saveCfg").onclick = () => save(false);
+$("digTest").onclick = async () => {
+  $("digInfo").textContent = "Sending…"; $("digTest").disabled = true;
+  await save(true);  // the test uses the settings as saved
+  const r = await api("/api/digest/test", {});
+  $("digInfo").textContent = r.error ? "Error: " + r.error : r.message;
+  $("digTest").disabled = false;
+};
+$("tgDetect").onclick = async () => {
+  $("digInfo").textContent = "Looking for your chat…";
+  const r = await api("/api/digest/telegram-chat", {token: $("tgToken").value});
+  if (r.error) { $("digInfo").textContent = "Error: " + r.error; return; }
+  if (!r.chats.length) { $("digInfo").textContent = "No chat found: write any message to your bot in Telegram, then try again."; return; }
+  $("tgChat").value = r.chats[0].id;
+  $("digInfo").textContent = `Chat found: ${r.chats[0].name} (${r.chats[0].id}). Press Save settings to keep it.`;
+};
+$("jsearch").onclick = searchJournal;
+$("jdiscover").onclick = discoverJournals;
+$("jtopic").onkeydown = (e) => { if (e.key === "Enter") discoverJournals(); };
+$("jfind").oninput = renderJournals;
+
+async function loadSchedule() {
+  const s = await api("/api/schedule/status");
+  $("autoLast").textContent = s.last_run ? `Last automatic run: ${s.last_run}` : "No automatic run yet";
+  $("taskInfo").textContent = s.task_installed === null ? "Task Scheduler is not available on this system"
+    : s.task_installed ? "The daily task is installed." : "The daily task is not installed.";
+}
+async function taskAction(action) {
+  await save(true);  // the task uses the time currently in the box
+  const r = await api("/api/schedule/task", {action});
+  banner(r.error ? "Could not change the daily task. " + r.error : r.message, !!r.error);  // shown at the top, hard to miss
+  $("taskInfo").textContent = r.error ? "Error: " + r.error : r.message;
+  loadSchedule().then(() => { $("taskInfo").textContent = (r.error ? "Error: " + r.error : r.message); });
+}
+$("taskInstall").onclick = () => taskAction("install");
+$("taskRemove").onclick = () => taskAction("remove");
+$("okeycheck").onclick = async () => {
+  await save(true);  // use the key currently typed in the box
+  const b = await api("/api/openalex/budget");
+  $("okeyinfo").textContent = b.error ? b.error
+    : `${b.key ? "Key in use" : "No key (basic budget)"}: ${Number(b.remaining)} of ` +
+      `${Number(b.limit)} requests left today, resets in ${b.resets_in_hours} h.`;
+};
+$("jreload").onclick = async () => {
+  const i = await api("/api/info");
+  cfg.journals = i.journals; renderJournals(); banner("Journal list reloaded from the file", false);
+};
+$("jq").onkeydown = (e) => { if (e.key === "Enter") searchJournal(); };
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (ch) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch]));
+async function loadPhone() {
+  const d = await api("/api/phone/status"), t = d.tailscale || {};
+  $("serverMode").checked = !!d.server_mode;
+  $("shareTs").checked = !!t.sharing;
+  $("shareTs").disabled = !t.installed || (!t.https && !t.sharing);
+  let info;
+  if (!t.installed) info = `Tailscale is not installed on this PC: <a href="${esc(d.guide)}" target="_blank" rel="noopener">download it</a>, then follow the steps below.`;
+  else if (!t.online) info = "Tailscale is installed but not connected: open it and sign in.";
+  else if (!t.https) info = `Tailscale is connected, but HTTPS is off: switch on <b>HTTPS certificates</b> in the admin console (<a href="${esc(d.https_guide)}" target="_blank" rel="noopener">how</a>).`;
+  else if (t.sharing) info = `On the phone open <a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.url)}</a>`;
+  else info = `Ready: tick <b>Share it on my phone</b> to open it at ${esc(t.url)}.`;
+  if (t.installed && t.devices) info += ` · devices in your Tailscale network: ${t.devices}`;
+  if (t.sharing && !d.server_mode) info += " · <b>Server mode is off</b>: the phone reaches it only while this app is open.";
+  $("phoneInfo").innerHTML = info;
+}
+async function phoneOp(action) {
+  $("phoneMsg").textContent = "…";
+  const r = await api("/api/phone", {action});
+  $("phoneMsg").textContent = r.error || r.message;
+  loadPhone();
+}
+$("serverMode").onchange = (e) => phoneOp(e.target.checked ? "server_on" : "server_off");
+$("shareTs").onchange = (e) => phoneOp(e.target.checked ? "share_on" : "share_off");
+
+async function loadDesktop() {
+  const d = await api("/api/desktop/status");
+  $("deskInfo").textContent = d.exists ? "The icon is on the desktop." : "The icon is not on the desktop.";
+  $("deskIcon").textContent = d.exists ? "Make the desktop icon again" : "Add the icon to the desktop";
+}
+$("setupStart").onclick = async () => {
+  $("setupStart").disabled = true;
+  const r = await api("/api/setup", {
+    categories: $("setupCats").value, seeds: $("setupSeeds").value,
+    daily: $("setupDaily").checked, auto_fetch_time: $("setupTime").value || "12:00",
+    fetch_on_start: $("setupOnStart").checked, desktop: $("setupDesktop").checked});
+  window.setupShown = false; $("setup").hidden = true; $("list").hidden = false;
+  window.autoShown = false; cfg = null;  // Settings shows the values just chosen
+  if (r.message) banner("Ready: " + r.message + ".", false);
+  load(); startPolling();
+};
+$("welcomeSettings").onclick = (e) => {
+  e.preventDefault(); showView("settings");
+  $("seedText").scrollIntoView({block: "center"}); $("seedText").focus();
+};
+$("deskIcon").onclick = async () => {
+  $("deskInfo").textContent = "…";
+  const r = await api("/api/desktop", {});
+  if (r.error) { $("deskInfo").textContent = "Error: " + r.error; return; }
+  loadDesktop().then(() => { $("deskInfo").textContent = r.message; });
+};
+
+// installable as a phone app: the service worker only works over https (Tailscale) or on this PC
+if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
+
+// Keep one small request open for as long as this page is open: when the window is closed the
+// connection drops and the app quits by itself (and with it the run.bat window). See /api/alive.
+try { new EventSource("/api/alive"); } catch (e) { /* without it the app just keeps running */ }
+
+load();
+startPolling();  // a download may already be running (e.g. Fetch new at start-up): follow it; stops at once if not
+loadSchedule();
+</script>
+</body>
+</html>

@@ -1,0 +1,1013 @@
+"""Article Radar: local server with a web interface. Start with: python app.py"""
+import json
+import os
+import socket
+import sys
+import threading
+import time
+import webbrowser
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+from flask import Flask, Response, jsonify, render_template, request
+
+import db
+import digest
+import feedback
+import highlight
+import fetch
+import journallist
+import journals
+import phone
+import pipeline
+import rank
+import scheduler
+import shortcut
+import tray
+
+HERE = Path(__file__).parent
+CONFIG_PATH = HERE / "config.json"
+DEFAULT_JOURNALS = json.loads((HERE / "default_journals.json").read_text(encoding="utf-8"))
+DEFAULT_CONFIG = {
+    # the defaults are the settings the author uses every day: quant-ph, checked daily at noon, a short digest
+    "categories": ["quant-ph"],
+    "days_back": 1,
+    "model": "BAAI/bge-small-en-v1.5",
+    "journals_days_back": 1,    # general look-back for journal papers (each journal also has its own, in journals.csv)
+    "max_per_journal": 2000,    # safety cap per journal and per run
+    "contact_email": "",        # optional: lets OpenAlex put you in its faster "polite" pool
+    "openalex_api_key": "",     # optional and free (openalex.org/settings/api): 10x the daily budget
+    "auto_fetch_time": "12:00",   # time of the daily automatic fetch (HH:MM), run by the Windows task
+    "new_days": 1,                # a paper stays in New this many days after it reached the radar, then waits in Unvoted
+    "hide_below_score": 5,        # papers you have not voted on, with a score below this, skip New and wait in Unvoted (0-100)
+    "fetch_on_start": True,       # run Fetch new by itself every time the app starts
+    "quit_on_close": True,        # quit the app (and so close the run.bat window) when the browser page is closed
+    "setup_done": False,          # the welcome page of the first start was confirmed (see /api/setup)
+    # digest of the best new papers, sent right after the daily automatic fetch (see digest.py);
+    # on by default, it starts as soon as an email or a Telegram chat is set up
+    "digest_enabled": True,
+    "digest_every_days": 1,       # one digest every N days
+    "digest_top_n": 5,            # the N papers with the best match score
+    "digest_min_score": 0,        # ...and only those with a match of at least this (0-100); 0 = no minimum
+    "email_enabled": True, "telegram_enabled": True,  # a channel can be switched off and keep its settings
+    "email_to": "",
+    "smtp_host": "", "smtp_port": 587, "smtp_security": "starttls",  # starttls (587), ssl (465) or none
+    "smtp_user": "", "smtp_password": "",
+    "telegram_token": "", "telegram_chat_id": "",
+}
+PAGE_SIZE = 200
+
+app = Flask(__name__)
+status = {"running": False, "message": "", "error": None, "progress": None, "step": ""}
+status_lock = threading.Lock()
+
+
+def load_config() -> dict:
+    if not CONFIG_PATH.exists():
+        CONFIG_PATH.write_text(json.dumps(DEFAULT_CONFIG, indent=2), encoding="utf-8")
+    cfg = {**DEFAULT_CONFIG, **json.loads(CONFIG_PATH.read_text(encoding="utf-8"))}
+    journals.configure(cfg["openalex_api_key"])
+    return cfg
+
+
+def save_config(cfg: dict) -> None:
+    CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+
+def get_journals() -> list[dict]:
+    """The journal list lives in data/journals.csv (hand-editable), not in config.json."""
+    # first run: use journals saved by an earlier version in config.json, else the defaults
+    old = json.loads(CONFIG_PATH.read_text(encoding="utf-8")).get("journals") if CONFIG_PATH.exists() else None
+    return journallist.load(old or DEFAULT_JOURNALS)
+
+
+def say(msg: str) -> None:
+    status["message"] = msg
+
+
+def start_job(fn) -> bool:
+    with status_lock:
+        if status["running"]:
+            return False
+        status.update(running=True, error=None, message="Starting…", progress=None, step="")
+
+    def runner():
+        try:
+            fn()
+        except Exception as e:  # shown in the UI
+            status["error"] = f"{type(e).__name__}: {e}"
+        finally:
+            status["running"] = False
+
+    threading.Thread(target=runner, daemon=True).start()
+    return True
+
+
+def embed_progress(d: int, t: int) -> None:
+    say(f"Embedding {d}/{t}")
+    step("Embeddings", d, t)
+
+
+# The progress bar of Fetch new: each step gets a share of the bar, roughly its share of the time.
+UPDATE_STEPS = (("Journals", 0.45), ("arXiv", 0.20), ("Missing abstracts", 0.05), ("Embeddings", 0.30))
+
+
+def step(name: str, done: int = 0, total: int = 0) -> None:
+    """Move the bar: `done` of `total` inside step `name`. Nothing happens outside Fetch new (no bar then)."""
+    names = [n for n, _ in UPDATE_STEPS]
+    if status.get("progress") is None or name not in names:
+        return
+    k = names.index(name)
+    part = min(done, total) / total if total else 0.0
+    value = sum(w for _, w in UPDATE_STEPS[:k]) + UPDATE_STEPS[k][1] * part
+    status["progress"] = round(max(value, status["progress"]), 3)  # it never goes back
+    status["step"] = f"Step {k + 1} of {len(UPDATE_STEPS)}: {name}"
+
+
+def ensure_lookbacks(all_journals: list, contact: str = "") -> bool:
+    """Give every enabled journal that has no "days" its own look-back, measured on OpenAlex (journals.measure_lookback).
+
+    This is what happens when a journal is added: the next download measures it first, writes the number in
+    journals.csv (clear the cell to measure again) and uses it at once. Returns True if the list changed.
+    """
+    todo = [j for j in all_journals if j["enabled"] and journallist.is_resolved(j["id"]) and not j.get("days")]
+    changed = False
+    for k, j in enumerate(todo, 1):
+        say(f"Measuring how late OpenAlex adds the papers of {j['name']} ({k}/{len(todo)})…")
+        try:
+            j["days"] = journals.measure_lookback(j["id"], contact)["days"]
+            changed = True
+        except journals.RateLimited:
+            break  # budget used up: the general minimum applies, the next download tries again
+        except Exception:
+            continue  # this journal could not be measured now; the general minimum applies
+    return changed
+
+
+def fetch_journal_papers(cfg: dict, days: int, mark_new: bool = True, extra: int = 0) -> tuple[int, list]:
+    """Download recent papers of every enabled journal. Returns (new papers, failed journals).
+
+    `days` is the general look-back; a journal with its own "days" in journals.csv looks back at least that
+    far, plus `extra` days (the days missed since the last download that worked).
+    """
+    all_journals = get_journals()
+    new, failed = 0, []
+    # rows added by hand with only a name (or an ISSN): look up their OpenAlex id once
+    changed = False
+    for j in all_journals:
+        if j["enabled"] and not journallist.is_resolved(j["id"]):
+            say(f"Looking up journal: {j['name']}…")
+            found = journals.resolve(j["id"] or j["name"], cfg["contact_email"])
+            if found:
+                j["name"], j["id"], changed = found["name"], found["id"], True
+            else:
+                failed.append(f"{j['name']} (not found)")
+    if changed:
+        journallist.write(all_journals)
+    if ensure_lookbacks(all_journals, cfg["contact_email"]):
+        journallist.write(all_journals)
+    enabled = [j for j in all_journals if j["enabled"] and journallist.is_resolved(j["id"])]
+    for k, src in enumerate(enabled, 1):
+        say(f"Journals {k}/{len(enabled)}: {src['name']}…")
+        step("Journals", k - 1, len(enabled))
+        since = (date.today() - timedelta(days=max(days, (src.get("days") or 0) + extra))).isoformat()
+        try:
+            new += pipeline.save_papers(
+                journals.fetch_journal(src, since, cfg["max_per_journal"], cfg["contact_email"]), mark_new
+            )
+        except journals.RateLimited as e:  # no point in trying the other journals
+            failed.append(f"stopped at {src['name']}: {e}")
+            break
+        except Exception as e:
+            failed.append(f"{src['name']} ({type(e).__name__})")
+    step("Journals", 1, 1)
+    return new, failed
+
+
+ARXIV_WINDOW_DAYS = 7      # backfill asks arXiv one week at a time: an error loses one week, not everything
+ARXIV_WINDOW_CAP = 3000    # papers per window; if reached, the week is reported as truncated
+
+
+def fetch_arxiv_range(cfg: dict, days: int) -> tuple[int, list]:
+    """Download the arXiv papers of your categories for the last `days` days, newest week first."""
+    end = date.today()
+    windows, start = [], end - timedelta(days=days)
+    while start <= end:
+        windows.append((start, min(start + timedelta(days=ARXIV_WINDOW_DAYS - 1), end)))
+        start += timedelta(days=ARXIV_WINDOW_DAYS)
+    new, failed = 0, []
+    for k, (a, b) in enumerate(reversed(windows), 1):
+        say(f"arXiv {k}/{len(windows)}: {a} to {b}…")
+        try:
+            papers = fetch.between(cfg["categories"], a, b, ARXIV_WINDOW_CAP)
+        except fetch.ArxivIncomplete as e:  # keep the part that arrived
+            new += pipeline.save_papers(e.partial, mark_new=False)
+            failed.append(f"arXiv {a} to {b}: arXiv refused more requests, {len(e.partial)} papers saved, the week is incomplete")
+            continue
+        except Exception as e:
+            failed.append(f"arXiv {a} to {b} ({type(e).__name__})")
+            continue
+        new += pipeline.save_papers(papers, mark_new=False)   # a backfill goes to the archive, not to New
+        if len(papers) >= ARXIV_WINDOW_CAP:
+            failed.append(f"arXiv {a} to {b}: more than {ARXIV_WINDOW_CAP} papers, the week is incomplete")
+    return new, failed
+
+
+def finish_papers(cfg: dict) -> int:
+    """Look for missing abstracts, then compute all missing embeddings."""
+    say("Looking for missing abstracts…")
+    step("Missing abstracts")
+    found = pipeline.complete_abstracts()  # the fast way; the slow title search on arXiv runs in the background
+    say("Computing embeddings (the first run also downloads the model)…")
+    step("Embeddings")
+    pipeline.embed_missing(cfg["model"], embed_progress)
+    return found
+
+
+def summary(prefix: str, n_arxiv: int, n_journal: int, found: int, failed: list) -> str:
+    msg = f"{prefix}: {n_arxiv} new arXiv papers, {n_journal} new journal papers, {found} abstracts recovered"
+    return msg + (f". Problems: {', '.join(failed)}" if failed else "")
+
+
+# arXiv shows a paper only when it announces it: a day after it was submitted, and up to three days
+# after for submissions at the end of the week. The download looks back at least this many days (a
+# margin over those 3), whatever "days_back" says, or the papers submitted in the hours before
+# an announcement are missed. Papers already stored are skipped, so the extra days cost only seconds.
+FETCH_MIN_DAYS = 5
+# OpenAlex adds a journal paper between half a day and a day and a half after its publication date (no
+# growth in the counts of the last 14 days over 14 hours; no record created more than 1 day late), so a daily
+# fetch that looks back 1 day misses most of them (on 7-14 October it stored 24%). The download looks back
+# at least this many days, whatever "journals_days_back" (the New tab) says.
+JOURNAL_MIN_DAYS = 5
+
+
+# --- fast every day, deep once a week, and catching up after a gap ------------------------------------
+# The daily download is short (each source's own look-back). Once a week the automatic task looks much further
+# back, to pick up what OpenAlex added very late (papers dated 1 January, or added months later) and anything an
+# arXiv outage left behind. And when a download fails or does not run, the next one adds the days that were missed.
+DEEP_EVERY_DAYS = 7          # the automatic task does a deep pass once a week
+DEEP_JOURNAL_DAYS = 200      # every journal at least this far back (about 300 OpenAlex requests, 3-5 minutes)
+DEEP_ARXIV_DAYS = 14         # arXiv at least this far back
+DEEP_MANUAL_AFTER_DAYS = 14  # a Fetch new pressed by hand does it only if the automatic one has not for this long
+MAX_GAP_DAYS = 60            # after a longer break, catching up is a job for Backfill
+
+
+def _download_state_file():
+    return db.DB_PATH.parent / "download_state.json"
+
+
+def load_download_state() -> dict:
+    """{"arxiv_ok", "journals_ok", "deep"}: dates of the last download that worked, and of the last deep pass."""
+    try:
+        return json.loads(_download_state_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_download_state(state: dict) -> None:
+    _download_state_file().parent.mkdir(exist_ok=True)
+    _download_state_file().write_text(json.dumps(state), encoding="utf-8")
+
+
+def plan_update(state: dict, today: date, automatic: bool) -> dict:
+    """How far back this download looks: {"gap_arxiv", "gap_journals", "deep"}."""
+    def since(key):
+        try:
+            return (today - date.fromisoformat(state[key])).days
+        except (KeyError, TypeError, ValueError):
+            return None
+    gap = lambda key: 0 if since(key) is None else max(0, min(MAX_GAP_DAYS, since(key) - 1))
+    last_deep = since("deep")
+    if automatic:
+        deep = last_deep is None or last_deep >= DEEP_EVERY_DAYS
+    else:  # keep the button fast; the automatic task does the deep pass
+        deep = last_deep is not None and last_deep >= DEEP_MANUAL_AFTER_DAYS
+    return {"gap_arxiv": gap("arxiv_ok"), "gap_journals": gap("journals_ok"), "deep": deep}
+
+
+# Only one download at a time: the automatic task and the app are separate programs, and a deep pass can
+# take an hour the first time. A lock file older than this is left over from a crash and is ignored.
+LOCK_MAX_AGE = 3 * 3600
+
+
+def _lock_file():
+    return db.DB_PATH.parent / "download.lock"
+
+
+def other_download_running() -> bool:
+    try:
+        return time.time() - _lock_file().stat().st_mtime < LOCK_MAX_AGE
+    except OSError:
+        return False
+
+
+def job_update(automatic: bool = False) -> None:
+    if other_download_running():
+        say("Another download is running (the automatic task, or a deep pass): nothing done, try again when it ends.")
+        return
+    _lock_file().parent.mkdir(exist_ok=True)
+    _lock_file().write_text(str(os.getpid()), encoding="utf-8")
+    try:
+        _job_update(automatic)
+    finally:
+        try:
+            _lock_file().unlink()
+        except OSError:
+            pass
+    if not automatic:  # in the app: look for the missing abstracts on arXiv while you use it
+        start_title_search(load_config())
+        start_highlights(load_config())
+
+
+title_search = {"running": False, "message": ""}
+
+
+def start_highlights(cfg: dict) -> bool:
+    """Choose the key sentence of the new abstracts in the background; it waits while a download runs."""
+    model = cfg.get("model") or load_config()["model"]
+    return highlight.start(model, should_pause=lambda: bool(status.get("running")))
+
+
+def start_title_search(cfg: dict) -> bool:
+    """Search arXiv for the titles of the papers still without an abstract, in a background thread."""
+    if title_search["running"] or pipeline.title_search_running():
+        return False
+    title_search.update(running=True, message="Looking for missing abstracts on arXiv in the background…")
+
+    def run():
+        try:
+            r = pipeline.search_titles(
+                cfg["model"],
+                progress=lambda d, t: title_search.update(message=f"Missing abstracts, arXiv title search in the background: {d}/{t}"))
+            title_search["message"] = f"Background abstract search: {r['found']} found, {r['searched']} searched" + (
+                f" ({r['stopped']})" if r["stopped"] else "")
+        except Exception as e:
+            title_search["message"] = f"Background abstract search failed: {type(e).__name__}: {e}"
+        finally:
+            title_search["running"] = False
+
+    threading.Thread(target=run, daemon=True).start()
+    return True
+
+
+def _job_update(automatic: bool) -> None:
+    cfg = load_config()
+    today = date.today()
+    state = load_download_state()
+    plan = plan_update(state, today, automatic)
+    deep = plan["deep"]
+    status.update(progress=0.0, step=f"Step 1 of {len(UPDATE_STEPS)}: Journals")  # Fetch new has a progress bar
+    if deep:
+        say(f"Weekly deep pass: every journal {DEEP_JOURNAL_DAYS} days back, arXiv {DEEP_ARXIV_DAYS} (a few minutes)…")
+    # journals first: OpenAlex is reliable, while arXiv sometimes refuses requests for minutes (HTTP 429/503);
+    # this way the journal papers are there even if arXiv makes you wait
+    jdays = max(int(cfg["journals_days_back"]), JOURNAL_MIN_DAYS)
+    n_journal, failed = fetch_journal_papers(cfg, max(jdays, DEEP_JOURNAL_DAYS) if deep else jdays, extra=plan["gap_journals"])
+    journals_ok = all(f.endswith("(not found)") for f in failed)
+    say("Downloading papers from arXiv…")
+    step("arXiv")
+    days = max(int(cfg["days_back"]), FETCH_MIN_DAYS) + plan["gap_arxiv"]
+    if deep:
+        days = max(days, DEEP_ARXIV_DAYS)
+    problems, arxiv_ok = [], True
+    try:  # no limit on the number of papers: it stops at the date
+        papers = fetch.recent(cfg["categories"], days, on_wait=lambda s: say(f"arXiv asked to slow down: waiting {s} s…"))
+    except fetch.ArxivIncomplete as e:  # keep what was downloaded; the next fetch adds the missed days to its window
+        papers, arxiv_ok = e.partial, False
+        problems = [f"arXiv refused more requests ({e}): {len(papers)} papers saved, the others come with the next fetch"]
+    n_arxiv = pipeline.save_papers(papers)
+    step("arXiv", 1, 1)
+    found = finish_papers(cfg)
+    if arxiv_ok:
+        state["arxiv_ok"] = today.isoformat()
+    if journals_ok:
+        state["journals_ok"] = today.isoformat()
+    if deep and arxiv_ok and journals_ok:
+        state["deep"] = today.isoformat()
+    save_download_state(state)
+    step("Embeddings", 1, 1)
+    notes = (["weekly deep pass"] if deep else []) +         ([f"{max(plan['gap_arxiv'], plan['gap_journals'])} missed days caught up"] if plan["gap_arxiv"] or plan["gap_journals"] else [])
+    say(summary("Done" + (f" ({', '.join(notes)})" if notes else ""), n_arxiv, n_journal, found, problems + failed))
+
+
+def job_backfill(months: int) -> None:
+    """Older papers from both sources: arXiv (your categories) and the journals (OpenAlex)."""
+    cfg = load_config()
+    days = months * 31
+    n_arxiv, failed_arxiv = fetch_arxiv_range(cfg, days)
+    n_journal, failed_journals = fetch_journal_papers(cfg, days, mark_new=False)
+    found = finish_papers(cfg)
+    say(summary(f"Backfill of {months} months done", n_arxiv, n_journal, found, failed_arxiv + failed_journals))
+
+
+def job_seed(ids: list[str]) -> None:
+    cfg = load_config()
+    say("Downloading seed papers…")
+    refused = ""
+    try:
+        papers = fetch.by_ids(ids, on_wait=lambda s: say(f"arXiv asked to slow down: waiting {s} s…"))
+    except fetch.ArxivIncomplete as e:  # keep what arrived
+        papers, refused = e.partial, str(e)
+    pipeline.save_papers(papers)
+    say("Computing embeddings…")
+    pipeline.embed_missing(cfg["model"], embed_progress)
+    pipeline.add_seeds([p["id"] for p in papers])
+    feedback.SEEDS.export()
+    got = {p["id"] for p in papers}
+    missing = [i for i in ids if i not in got]
+    msg = f"Added {len(papers)} seeds. You can find (and edit) them in: {feedback.SEEDS.file}"
+    if missing and refused:
+        msg += f". arXiv refused to send the others for now, add them again later: {', '.join(missing)}"
+    elif missing:
+        msg += f". Not found on arXiv: {', '.join(missing)}"
+    say(msg)
+
+
+def job_import(unknown: dict) -> None:
+    """Download from arXiv the papers added by hand to seeds.csv / feedback.csv."""
+    cfg = load_config()
+    all_ids = sorted({i for labels in unknown.values() for i in labels})
+    say(f"Importing {len(all_ids)} papers from the files…")
+    refused = False
+    try:
+        papers = fetch.by_ids(all_ids, on_wait=lambda s: say(f"arXiv asked to slow down: waiting {s} s…"))
+    except fetch.ArxivIncomplete as e:  # keep what arrived; the files are read again on the next request
+        papers, refused = e.partial, True
+    pipeline.save_papers(papers)
+    pipeline.embed_missing(cfg["model"], embed_progress)
+    found = {p["id"] for p in papers}
+    for store in feedback.STORES:
+        store.apply_ids({i: l for i, l in unknown.get(store.kind, {}).items() if i in found})
+    if not refused:  # if arXiv refused, keep the files as you wrote them: the rows not imported yet stay there
+        feedback.export_all()
+    missing = [i for i in all_ids if i not in found]
+    if refused:
+        feedback.reset()  # the next request reads the files again and imports the rest
+        say(f"Imported {len(found)} papers from the files; arXiv refused to send the other {len(missing)} for now, "
+            "they are imported on the next try")
+    else:
+        say(f"Imported {len(found)} papers from the files" + (f". Not found on arXiv: {', '.join(missing)}" if missing else ""))
+
+
+@app.before_request
+def sync_feedback_files():
+    """Before every API call, import any edits made by hand to the files."""
+    if not request.path.startswith("/api/") or request.path in ("/api/status", "/api/config", "/api/alive"):
+        return
+    unknown = feedback.sync_all()
+    if unknown and not start_job(lambda: job_import(unknown)):
+        feedback.reset()  # a job is already running: retry on the next request
+
+
+@app.route("/")
+def index():
+    return render_template("index.html")
+
+
+# ---- the page as a phone app (installed from the browser, see README "On the phone") -------------
+
+@app.route("/manifest.webmanifest")
+def manifest():
+    data = {"name": "Article Radar", "short_name": "Article Radar", "start_url": "/", "scope": "/",
+            "display": "standalone", "background_color": "#f6f7f9", "theme_color": "#9b0014",
+            "icons": [{"src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png"},
+                      {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png"}]}  # transparent icon: no "maskable" variant, the phone puts it on its own background
+    return Response(json.dumps(data), mimetype="application/manifest+json")
+
+
+SERVICE_WORKER = """
+// Lets the phone install the page as an app. Nothing is cached: the radar always shows live data.
+self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener("fetch", (e) => {
+  if (e.request.mode !== "navigate") return;  // only page loads; data requests go straight to the network
+  e.respondWith(fetch(e.request).catch(() => new Response(
+    "<meta name=viewport content='width=device-width'><p style='font:16px system-ui;padding:24px'>"
+    + "Article Radar is not reachable. Is the PC on, with Article Radar and Tailscale running?</p>",
+    {headers: {"Content-Type": "text/html; charset=utf-8"}})));
+});
+"""
+
+
+@app.route("/sw.js")
+def service_worker():
+    return Response(SERVICE_WORKER, mimetype="text/javascript", headers={"Cache-Control": "no-cache"})
+
+
+@app.route("/api/desktop/status")
+def desktop_status():
+    """Settings > Desktop icon: is the shortcut on the desktop."""
+    return jsonify(exists=shortcut.exists())
+
+
+@app.route("/api/desktop", methods=["POST"])
+def desktop_icon():
+    try:
+        where = shortcut.create()
+    except Exception as e:
+        return jsonify(error=str(e)), 500
+    return jsonify(message=f"Icon added to the desktop ({where.name}).")
+
+
+def rename_from_arxiv_radar() -> None:
+    """The app was called arXiv Radar until November 2026: its desktop icon, its start with Windows and its daily
+    task get the new name (each only if it was there; nothing happens on a new install)."""
+    old_startup = phone.STARTUP_FILE.with_name(phone.OLD_STARTUP_NAME)
+    if old_startup.exists():
+        phone.install_autostart()
+        old_startup.unlink(missing_ok=True)
+    try:
+        old_icon = shortcut.desktop() / shortcut.OLD_NAME
+        if old_icon.exists():
+            shortcut.create()
+            old_icon.unlink(missing_ok=True)
+    except Exception as e:
+        print(f"Desktop icon not renamed: {e}", flush=True)
+    try:
+        if scheduler.rename_old_task(load_config()["auto_fetch_time"]):
+            print("Daily task renamed to Article Radar.", flush=True)
+    except Exception as e:
+        print(f"Daily task not renamed (the old one still works): {e}", flush=True)
+
+
+def needs_setup(cfg: dict) -> bool:
+    """First start: the welcome page is shown until it is confirmed (an install that already has seeds or votes,
+    from before this page existed, never sees it)."""
+    if cfg.get("setup_done"):
+        return False
+    with db.db() as c:
+        return not c.execute("SELECT EXISTS(SELECT 1 FROM seeds) OR EXISTS(SELECT 1 FROM votes)").fetchone()[0]
+
+
+@app.route("/api/setup", methods=["POST"])
+def setup():
+    """The welcome page: the author's settings are filled in, you confirm or change them. Only here, with your
+    yes, the app installs the daily task and puts the icon on the desktop; then it adds the seeds and fetches."""
+    data = request.get_json()
+    cfg = load_config()
+    cats = [c.strip() for c in str(data.get("categories", "")).split(",") if c.strip()]
+    if cats:
+        cfg["categories"] = cats
+    parsed = scheduler.parse_time(data.get("auto_fetch_time"))
+    if parsed:
+        cfg["auto_fetch_time"] = f"{parsed[0]:02d}:{parsed[1]:02d}"
+    cfg["fetch_on_start"] = bool(data.get("fetch_on_start", True))
+    cfg["setup_done"] = True
+    save_config(cfg)
+    notes = []
+    if data.get("daily"):
+        try:
+            if scheduler.task_installed() is not None:  # None: no Task Scheduler (not Windows)
+                scheduler.install_task(cfg["auto_fetch_time"])
+                notes.append(f"daily check at {cfg['auto_fetch_time']} installed")
+        except Exception as e:
+            notes.append(f"the daily check could not be installed ({e}); try again in Settings")
+    if data.get("desktop"):
+        try:
+            shortcut.create()
+            notes.append("icon added to the desktop")
+        except Exception as e:
+            notes.append(f"the desktop icon could not be made ({e})")
+    ids = fetch.parse_ids(str(data.get("seeds", "")))
+    start_job(lambda: (job_seed(ids) if ids else None, job_update()))  # the first Fetch new, slow: it downloads the model
+    return jsonify(message="; ".join(notes), seeds=len(ids))
+
+
+@app.route("/api/phone/status")
+def phone_status():
+    """Settings > Phone: server mode (background + start with Windows) and sharing through Tailscale."""
+    return jsonify(server_mode=phone.autostart_installed(), running_as_server="--server" in sys.argv,
+                   tailscale=phone.tailscale_status(), guide=phone.TAILSCALE_GUIDE, https_guide=phone.HTTPS_GUIDE)
+
+
+@app.route("/api/phone", methods=["POST"])
+def phone_action():
+    action = request.get_json().get("action")
+    try:
+        if action == "server_on":
+            phone.install_autostart()
+            show_tray()  # this app now stays on as the server: the icon appears at once
+            message = ("Server mode on: Article Radar keeps running in the background and starts with Windows. "
+                       "Closing this page no longer quits it.")
+        elif action == "server_off":
+            phone.remove_autostart()
+            if "--server" not in sys.argv:
+                tray.stop()  # opened from run.bat: it quits again with the page, so no icon
+            message = "Server mode off: Article Radar no longer starts with Windows, and it quits when you close the page."
+        elif action in ("share_on", "share_off"):
+            message = phone.share(action == "share_on")
+        else:
+            return jsonify(error="unknown action"), 400
+    except Exception as e:
+        return jsonify(error=str(e)), 500
+    return jsonify(message=message)
+
+
+@app.route("/api/info")
+def info():
+    _, mode = rank.score_all()
+    with db.db() as c:
+        # seeds are shown separately in the header, so "papers" counts only the others
+        n = c.execute("SELECT COUNT(*) FROM papers WHERE id NOT IN (SELECT paper_id FROM seeds)").fetchone()[0]
+        n_j = c.execute("SELECT COUNT(*) FROM papers WHERE journal IS NOT NULL").fetchone()[0]
+        pos = c.execute("SELECT COUNT(*) FROM votes WHERE label=1").fetchone()[0]
+        neg = c.execute("SELECT COUNT(*) FROM votes WHERE label=-1").fetchone()[0]
+        seeds = c.execute("SELECT COUNT(*) FROM seeds").fetchone()[0]
+        names = [r[0] for r in c.execute("SELECT DISTINCT journal FROM papers WHERE journal IS NOT NULL ORDER BY journal")]
+    return jsonify(papers=n, journal_papers=n_j, liked=pos, disliked=neg, seeds=seeds, mode=mode,
+                   setup=needs_setup(load_config()), config=load_config(), journal_names=names, journals=get_journals(),
+                   journals_file=str(journallist.FILE),
+                   seeds_file=str(feedback.SEEDS.file), feedback_file=str(feedback.FEEDBACK.file))
+
+
+COLS = "p.id,p.title,p.authors,p.abstract,p.published,p.categories,p.url,p.journal,p.source,p.doi,p.hl"
+JOINS = "LEFT JOIN votes v ON v.paper_id=p.id LEFT JOIN seeds s ON s.paper_id=p.id"
+
+
+def pack(rows, scores: dict) -> list[dict]:
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["has_abstract"] = bool(d["abstract"])
+        d["hl"] = highlight.span(d.pop("hl", None)) if d["abstract"] else None  # [start, end] of the key sentence
+        d["score"] = round(scores.get(d["id"], 0.0), 1)
+        out.append(d)
+    return out
+
+
+def source_condition(journal: str) -> tuple[str, list]:
+    """SQL for the 'All sources' dropdown: '' = everything, '__arxiv__' = no journal, else one journal."""
+    if journal == "__arxiv__":
+        return " AND p.journal IS NULL", []
+    if journal:
+        return " AND p.journal = ?", [journal]
+    return "", []
+
+
+SORTS = ("date", "date_asc", "score", "score_asc")
+
+
+def arrange(items: list, sort: str, score_of) -> list:
+    """Order a tab's list. `items` arrive in the tab's own newest-first order; ties keep that order."""
+    if sort == "score":
+        items.sort(key=score_of, reverse=True)
+    elif sort == "score_asc":
+        items.sort(key=score_of)
+    elif sort == "date_asc":
+        items.reverse()
+    return items
+
+
+@app.route("/api/papers")
+def papers():
+    """The list of one tab. `sort` and `journal` (the source filter) apply to every tab.
+
+    `sort`: "date" (newest first), "date_asc" (oldest first), "score" (best match first) or "score_asc"
+    (worst match first). "date" is each tab's own newest-first order: New by publication date, Liked and Discarded by
+    when you voted, Seeds by when they were added. New and Unvoted together are every paper you have not voted
+    on yet, whatever its date or how it got here: New the ones that reached the radar in the last `new_days`
+    days, Unvoted all the older ones. Both are paged like the Archive (`offset`), so no paper is cut off the end.
+    """
+    view = request.args.get("view", "new")
+    sort = request.args.get("sort", "score")  # the page opens on Best match first too
+    journal = request.args.get("journal", "")
+    cfg = load_config()
+    scores, _ = rank.score_all()
+    src_sql, src_params = source_condition(journal)
+    query = request.args.get("q", "").strip()  # the search box works in every list
+    if query:
+        src_sql += " AND (p.title LIKE ? OR p.abstract LIKE ? OR p.authors LIKE ?)"
+        src_params = [*src_params, *[f"%{query}%"] * 3]
+    if sort not in SORTS:
+        sort = "date"
+    by_score = lambda out: arrange(out, sort, lambda p: p["score"])  # every order; stable: date order on ties
+    low = rank.hide_below(cfg)  # papers you have not voted on, scoring below this, skip New and wait in Unvoted
+
+    with db.db() as c:
+        if view in ("new", "unvoted"):
+            # every paper you have not voted on (and that is not a seed) is in one of the two: New if it reached the
+            # radar in the last new_days days and scores at least `low` ("Low matches" in Settings), Unvoted
+            # otherwise; a paper OpenAlex added months late is new when it arrives; Unvoted keeps it until you vote
+            since = (datetime.now(timezone.utc) - timedelta(days=int(cfg.get("new_days") or 1))).isoformat()
+            rows = c.execute(
+                f"SELECT {COLS}, p.added, p.later FROM papers p {JOINS} "
+                "WHERE v.paper_id IS NULL AND s.paper_id IS NULL AND p.embedding IS NOT NULL" + src_sql,
+                src_params,
+            ).fetchall()
+            # "Move to Unvoted" on a card (p.later) sends a paper there at once, without a vote
+            is_new = lambda r: not r["later"] and (r["added"] or "") >= since and scores.get(r["id"], 0.0) >= low
+            out = pack([r for r in rows if is_new(r) == (view == "new")], scores)
+            out.sort(key=lambda p: (p["published"], p["score"]), reverse=True)  # newest first
+            by_score(out)
+            try:
+                start = max(0, int(request.args.get("offset", 0)))
+            except ValueError:
+                start = 0
+            return jsonify(papers=out[start : start + PAGE_SIZE], total=len(out))
+
+        if view in ("liked", "disliked"):  # date order = most recently voted first
+            rows = c.execute(
+                f"SELECT {COLS} FROM papers p JOIN votes v ON v.paper_id=p.id LEFT JOIN seeds s ON s.paper_id=p.id "
+                "WHERE v.label=?" + src_sql + " ORDER BY v.ts DESC",
+                [1 if view == "liked" else -1, *src_params],
+            ).fetchall()
+            out = pack(rows, scores)
+            by_score(out)
+            return jsonify(papers=out, total=len(out))
+
+        if view == "seeds":  # date order = most recently added first
+            rows = c.execute(
+                f"SELECT {COLS} FROM papers p JOIN seeds s ON s.paper_id=p.id WHERE 1=1" + src_sql
+                + " ORDER BY s.ts DESC, p.published DESC",
+                src_params,
+            ).fetchall()
+            out = pack(rows, scores)
+            by_score(out)
+            return jsonify(papers=out, total=len(out))
+
+        # archive: everything stored, with search, journal filter, sorting and paging
+        q = request.args.get("q", "").strip()
+        offset = max(0, int(request.args.get("offset", 0)))
+        conds, params = [], []
+        if q:
+            conds.append("(p.title LIKE ? OR p.abstract LIKE ? OR p.authors LIKE ?)")
+            params += [f"%{q}%"] * 3
+        if journal == "__arxiv__":
+            conds.append("p.journal IS NULL")
+        elif journal:
+            conds.append("p.journal = ?")
+            params.append(journal)
+        where = ("WHERE " + " AND ".join(conds)) if conds else ""
+        ids = [r[0] for r in c.execute(f"SELECT p.id FROM papers p {where} ORDER BY p.published DESC", params)]
+        arrange(ids, sort, lambda i: scores.get(i, 0.0))
+        page = ids[offset : offset + PAGE_SIZE]
+        rows = []
+        if page:
+            marks = ",".join("?" * len(page))
+            by_id = {
+                r["id"]: r
+                for r in c.execute(
+                    f"SELECT {COLS}, v.label AS vote, (s.paper_id IS NOT NULL) AS seed "
+                    f"FROM papers p {JOINS} WHERE p.id IN ({marks})", page)
+            }
+            rows = [by_id[i] for i in page]
+    return jsonify(papers=pack(rows, scores), total=len(ids))
+
+
+@app.route("/api/vote", methods=["POST"])
+def vote():
+    data = request.get_json()
+    label = int(data["label"])
+    if label == 0:
+        with db.db() as c:
+            c.execute("DELETE FROM votes WHERE paper_id=?", (data["id"],))
+    else:
+        pipeline.set_votes([data["id"]], label)
+    feedback.FEEDBACK.export_soon()  # written once, a moment after the last vote of a burst
+    return jsonify(ok=True)
+
+
+@app.route("/api/later", methods=["POST"])
+def later():
+    """Move a paper from New to Unvoted without voting (it does not change the ranking)."""
+    with db.db() as c:
+        c.execute("UPDATE papers SET later=? WHERE id=?", (datetime.now(timezone.utc).isoformat(), request.get_json()["id"]))
+    return jsonify(ok=True)
+
+
+@app.route("/api/update", methods=["POST"])
+def update():
+    return jsonify(started=start_job(job_update))
+
+
+@app.route("/api/backfill", methods=["POST"])
+def backfill():
+    months = min(36, max(1, int(request.get_json().get("months", 3))))
+    return jsonify(started=start_job(lambda: job_backfill(months)))
+
+
+@app.route("/api/seed", methods=["POST"])
+def seed():
+    ids = fetch.parse_ids(request.get_json().get("text", ""))
+    if not ids:
+        return jsonify(started=False, error="No arXiv ID recognized"), 400
+    return jsonify(started=start_job(lambda: job_seed(ids)), count=len(ids))
+
+
+@app.route("/api/journals/search", methods=["POST"])
+def search_journals():
+    q = request.get_json().get("q", "").strip()
+    if not q:
+        return jsonify([])
+    try:
+        return jsonify(journals.search_sources(q, load_config()["contact_email"]))
+    except Exception as e:
+        return jsonify(error=f"{type(e).__name__}: {e}"), 502
+
+
+@app.route("/api/journals/discover", methods=["POST"])
+def discover_journals():
+    q = request.get_json().get("q", "").strip()
+    if not q:
+        return jsonify([])
+    try:
+        return jsonify(journals.discover(q, load_config()["contact_email"]))
+    except Exception as e:
+        return jsonify(error=f"{type(e).__name__}: {e}"), 502
+
+
+@app.route("/api/schedule/status")
+def schedule_status():
+    cfg = load_config()
+    return jsonify(time=cfg["auto_fetch_time"], last_run=scheduler.last_run(),
+                   task_installed=scheduler.task_installed())
+
+
+@app.route("/api/schedule/task", methods=["POST"])
+def schedule_task():
+    """Install or remove the Windows scheduled task (only when you press the button)."""
+    action = request.get_json().get("action")
+    try:
+        if action == "install":
+            message = scheduler.install_task(load_config()["auto_fetch_time"])
+        elif action == "remove":
+            message = scheduler.remove_task()
+        else:
+            return jsonify(error="unknown action"), 400
+    except Exception as e:
+        return jsonify(error=f"{e}"), 500
+    return jsonify(message=message, task_installed=scheduler.task_installed())
+
+
+@app.route("/api/digest/test", methods=["POST"])
+def digest_test():
+    """Send the digest now, to try the email / Telegram settings. It does not count as a real digest."""
+    try:
+        message = digest.send_digest(load_config(), test=True)
+    except Exception as e:
+        return jsonify(error=str(e)), 500
+    return jsonify(message=message or "There is nothing to send: no unvoted paper reaches the minimum match (or press Fetch new first).")
+
+
+@app.route("/api/digest/telegram-chat", methods=["POST"])
+def digest_telegram_chat():
+    """Find your Telegram chat id: write anything to your bot first, then call this."""
+    token = ((request.get_json() or {}).get("token") or load_config()["telegram_token"]).strip()
+    if not token:
+        return jsonify(error="Paste the bot token first."), 400
+    try:
+        return jsonify(chats=digest.detect_chat_ids(token))
+    except Exception as e:
+        return jsonify(error=str(e)), 502
+
+
+@app.route("/api/openalex/budget")
+def openalex_budget():
+    load_config()  # makes sure the current key (or no key) is the one in use
+    return jsonify(journals.budget())
+
+
+IDLE_GRACE = 6   # seconds without any open page before the app quits (a reload is much shorter)
+KEEPALIVE = 2    # seconds between the tiny messages that let the server notice a closed page
+_open_pages = 0
+_page_seen = False   # becomes True the first time a page connects: before that the app never quits
+_idle_since = None   # when the last open page went away
+_pages_lock = threading.Lock()
+
+
+def quit_app() -> None:
+    print("The window was closed: shutting down.", flush=True)
+    feedback.FEEDBACK.flush()  # a vote given in the last two seconds is written to feedback.csv first
+    os._exit(0)
+
+
+@app.route("/api/alive")
+def alive():
+    """The page keeps this request open for as long as it is open; closing the window drops it."""
+    def stream():
+        global _open_pages, _page_seen, _idle_since
+        with _pages_lock:
+            _open_pages += 1
+            _page_seen, _idle_since = True, None
+        try:
+            while True:
+                yield ": open\n\n"
+                time.sleep(KEEPALIVE)
+        finally:  # runs when the browser closes the connection
+            with _pages_lock:
+                _open_pages -= 1
+                if _open_pages == 0:
+                    _idle_since = time.time()
+    return Response(stream(), mimetype="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+
+def idle_watcher() -> None:
+    """Quit once the last page has been gone for IDLE_GRACE seconds, but never in the middle of a download."""
+    while True:
+        time.sleep(1)
+        with _pages_lock:
+            gone = (_page_seen and _open_pages == 0 and _idle_since is not None
+                    and time.time() - _idle_since >= IDLE_GRACE)
+        # server mode (Settings > Phone) keeps the app on for the phone
+        if gone and not status["running"] and load_config()["quit_on_close"] and not phone.autostart_installed():
+            quit_app()
+            return  # only reached when quit_app is replaced in a test
+
+
+@app.route("/api/status")
+def get_status():
+    background = [m["message"] for m in (title_search, highlight.state) if m["running"]]
+    return jsonify({**status, "background": " · ".join(background)})
+
+
+@app.route("/api/config", methods=["POST"])
+def set_config():
+    data = request.get_json()
+    cfg = load_config()
+    cats = [c.strip() for c in data.get("categories", []) if c.strip()]
+    if cats:
+        cfg["categories"] = cats
+    cfg["days_back"] = max(1, int(data.get("days_back", cfg["days_back"])))
+    cfg["journals_days_back"] = max(1, int(data.get("journals_days_back", cfg["journals_days_back"])))
+    if "openalex_api_key" in data:
+        cfg["openalex_api_key"] = str(data["openalex_api_key"]).strip()
+    if "digest_enabled" in data:
+        cfg["digest_enabled"] = bool(data["digest_enabled"])
+    if "fetch_on_start" in data:
+        cfg["fetch_on_start"] = bool(data["fetch_on_start"])
+    for key in ("email_enabled", "telegram_enabled"):
+        if key in data:
+            cfg[key] = bool(data[key])
+    for key, lo, hi in (("digest_every_days", 1, 365), ("digest_top_n", 1, 100), ("digest_min_score", 0, 100), ("hide_below_score", 0, 100), ("new_days", 1, 365), ("smtp_port", 1, 65535)):
+        if key in data:
+            try:
+                cfg[key] = min(hi, max(lo, int(data[key])))
+            except (TypeError, ValueError):
+                pass  # keep the previous value
+    for key in ("email_to", "smtp_host", "smtp_user", "smtp_password",
+                "telegram_token", "telegram_chat_id"):
+        if key in data:
+            cfg[key] = str(data[key]).strip()
+    if data.get("smtp_security") in ("starttls", "ssl", "none"):
+        cfg["smtp_security"] = data["smtp_security"]
+    parsed = scheduler.parse_time(data.get("auto_fetch_time"))
+    if parsed:
+        cfg["auto_fetch_time"] = f"{parsed[0]:02d}:{parsed[1]:02d}"
+    cfg.pop("journals", None)  # the list lives in journals.csv
+    save_config(cfg)
+    if "journals" in data:
+        journallist.write([
+            {"name": str(j["name"]), "id": str(j["id"]), "enabled": bool(j.get("enabled", True)), "days": j.get("days")}
+            for j in data["journals"] if j.get("name")
+        ])
+    return jsonify({**cfg, "journals": get_journals()})
+
+
+def start_up(cfg: dict) -> bool:
+    """What the app does by itself when it starts: Fetch new, if that option is on. True if a download started."""
+    start_highlights(cfg)  # the abstracts still without a key sentence (it waits for the download, if any)
+    # first start: the welcome page starts the first download, with the settings you confirm there
+    return bool(cfg.get("fetch_on_start")) and not needs_setup(cfg) and start_job(job_update)
+
+
+def tray_text() -> str:
+    """Tooltip of the tray icon: that it is on, what it is doing, when it last fetched."""
+    if status["running"]:
+        return f"Article Radar: on, {status['message']}"
+    last = scheduler.last_run()
+    return "Article Radar: on" + (f" · last automatic fetch {last}" if last else "") + " · click to open"
+
+
+def show_tray() -> bool:
+    """The radar icon next to the clock: click to open, right click for Fetch new now / Quit."""
+    return tray.start(f"http://127.0.0.1:{phone.PORT}", fetch_now=lambda: start_job(job_update),
+                      describe=tray_text, before_quit=feedback.FEEDBACK.flush)
+
+
+def already_running() -> bool:
+    """True if Article Radar already answers on its port (for example the server started at sign-in)."""
+    with socket.socket() as s:
+        s.settimeout(0.5)
+        return s.connect_ex(("127.0.0.1", phone.PORT)) == 0
+
+
+if __name__ == "__main__":
+    # --server: started at sign-in for the phone (Settings > Phone, or install_server_autostart.bat): no browser
+    # window, and it never quits when a page is closed. Without it: the usual app, opened from run.bat.
+    server = "--server" in sys.argv
+    url = f"http://127.0.0.1:{phone.PORT}"
+    if already_running():  # the server is on: just show it
+        if not server:
+            webbrowser.open(url)
+            print(f"Article Radar is already running at {url}: opened it in the browser.")
+        sys.exit(0)
+    db.init()
+    start_up(load_config())  # in the background: the page shows its progress like a Fetch new pressed by hand
+    threading.Thread(target=rename_from_arxiv_radar, daemon=True).start()
+    if not server:
+        threading.Thread(target=idle_watcher, daemon=True).start()  # quits when the browser window is closed
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    if server or phone.autostart_installed():  # opened from run.bat in server mode: it stays on, so the icon too
+        show_tray()
+    print(f"Article Radar running at {url}" + (" (server mode)" if server else "  (press Ctrl+C to quit)"))
+    app.run(host="127.0.0.1", port=phone.PORT, debug=False, threaded=True)
