@@ -17,8 +17,8 @@ that recommends papers in the same spirit; see *Credits* at the end.
   not tested).
 - [Python](https://www.python.org/downloads/) 3.9 or newer. On Windows tick "Add python.exe to PATH" when
   installing; on Ubuntu/Debian: `sudo apt install python3 python3-venv`.
-- About 3 GB of disk on Windows (about 1.5 GB on Linux) for the Python packages and the model. The first start needs
-  the internet.
+- A few GB of disk for the Python packages and the language model (less on Linux, where `run.sh` installs the
+  CPU-only version of torch). The first start needs the internet.
 
 ## Quick start
 1. **Windows:** double-click **`run.bat`**. **Linux:** in a terminal, in this folder, run **`sh run.sh`**.
@@ -31,8 +31,8 @@ that recommends papers in the same spirit; see *Credits* at the end.
    - ☑ fetch new papers every time the app opens;
    - ☑ put an Article Radar icon on the desktop.
 
-   Press **Start**. Nothing is installed before that. The first download takes a few minutes, because it also
-   downloads the language model, once.
+   Press **Start**. Nothing is set up on your system (task, icon) before that. The first download takes a few
+   minutes, because it also downloads the language model, once.
 3. **Vote** on the papers in **New**: 👍 Interesting or 👎 Not interested. That is all: the order improves with
    every vote, and new papers arrive by themselves.
 
@@ -89,7 +89,7 @@ links only your own devices (nothing is opened to the internet).
    with the same account. In the Tailscale admin console (DNS page) switch on **MagicDNS** and **HTTPS certificates**.
    On Linux, also run once `sudo tailscale set --operator=$USER`, so that the app may share the page.
 3. Settings > Phone: tick **Share it on my phone**. The address appears there, like
-   `https://your-pc.your-tailnet.ts.net:8443` (port 8443, because News Radar, if you use it, has the plain address).
+   `https://your-pc.your-tailnet.ts.net:8443` (port 8443, so that the plain address stays free for another app).
 4. On the phone open that address in Chrome, then menu > **Add to Home screen**: Article Radar gets its own icon and
    a layout for the small screen.
 
@@ -121,9 +121,10 @@ app, quit it from the icon and start it again, so that the server loads the new 
    from the sentences labelled by Scholar Inbox, and the most likely "idea" is underlined. It runs in the background,
    about 4 abstracts per second; without network it falls back on phrases like "we present / here we".
 
-What leaves your computer: the requests for papers to arXiv, OpenAlex and Semantic Scholar; once, at the first start,
-the download of the model (Hugging Face) and of the Scholar Inbox sentence data (GitHub); and the digest, if you set
-one up, to Telegram or your email server. Your seeds and votes never leave your computer.
+What leaves your computer: the requests for papers to arXiv, OpenAlex and Semantic Scholar (for a seed, its arXiv ID,
+to download it); once, at the first start, the download of the model (Hugging Face) and of the Scholar Inbox sentence
+data (GitHub); and the digest, if you set one up, to Telegram or your email server. Your votes and your interest
+profile never leave your computer.
 
 ## Your data
 Everything lives in `data/` (not in the repository):
@@ -140,8 +141,8 @@ Everything lives in `data/` (not in the repository):
 (Windows) copies them into `databackup/`; on Linux:
 `mkdir -p databackup && cp data/seeds.csv data/feedback.csv data/journals.csv databackup/`. Keep that
 folder on a cloud drive, a USB stick or in a **private** repository (your votes are personal: never in a public one).
-To restore, copy them back into `data/` and start the app; see `databackup/README.md`. Without `papers.db` you lose only the papers you never voted on: Fetch and Backfill bring
-most of them back.
+To restore, copy them back into `data/` and start the app; see `databackup/README.md`. Without `papers.db` you lose
+only the papers you never voted on: Fetch and Backfill bring most of them back.
 
 `config.json` holds your settings, keys and passwords. It and `data/` are in `.gitignore`: **never commit them**.
 
@@ -255,4 +256,6 @@ Article Radar is free software: you can redistribute it and/or modify it under t
 **GNU General Public License, version 3** (see [`LICENSE`](LICENSE)). It comes with no warranty.
 
 The licence covers this code only. The Scholar Inbox data keep their own licence (CC BY-NC-ND 4.0, see *Credits*)
-and are not part of the repository.
+and are not part of the repository: the app downloads them from their source for the underlined key sentence. That
+licence allows **non-commercial use only**, so it applies to you too if you use Article Radar for commercial
+purposes: the rest of the app (GPL) does not have this limit.
