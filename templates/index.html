@@ -166,7 +166,7 @@
     <textarea id="setupSeeds" rows="4" placeholder="2401.01234&#10;https://arxiv.org/abs/2310.05678"></textarea>
     <label style="display:flex;gap:6px;align-items:center;color:var(--text)">
       <input type="checkbox" id="setupDaily" checked> Check for new papers every day at
-      <input type="time" id="setupTime" style="width:auto"> (a Windows task: it works with the app closed)</label>
+      <input type="time" id="setupTime" style="width:auto"> (a scheduled task: it works with the app closed)</label>
     <label style="display:flex;gap:6px;align-items:center;color:var(--text)">
       <input type="checkbox" id="setupOnStart" checked> Fetch new papers every time the app opens</label>
     <label style="display:flex;gap:6px;align-items:center;color:var(--text)">
@@ -278,7 +278,7 @@
     <h3>Automatic daily fetch (app closed)</h3>
     <label>
       Runs <b>Fetch new</b> every day at the time you choose, <b>even when this app is closed</b>, using the
-      Windows Task Scheduler. The PC must be on and you signed in; if it was off at that time, the fetch runs
+      Windows Task Scheduler (cron on Linux). The PC must be on; if it was off at that time, the fetch runs
       as soon as it is on again. When you open the app the new papers are already there.
       Press <b>Install</b> again after changing the time.
     </label>
@@ -353,7 +353,7 @@
     <h3>Phone (through Tailscale)</h3>
     <div class="meta">These switches act at once, no need to press Save.</div>
     <label style="display:flex;gap:6px;align-items:center">
-      <input type="checkbox" id="serverMode"> Keep Article Radar running in the background and start it with Windows
+      <input type="checkbox" id="serverMode"> Keep Article Radar running in the background and start it when you sign in
       (an icon next to the clock; needed for the phone)</label>
     <label style="display:flex;gap:6px;align-items:center">
       <input type="checkbox" id="shareTs"> Share it on my phone through Tailscale (only your own devices can open it)</label>

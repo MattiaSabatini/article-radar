@@ -37,7 +37,7 @@ DEFAULT_CONFIG = {
     "max_per_journal": 2000,    # safety cap per journal and per run
     "contact_email": "",        # optional: lets OpenAlex put you in its faster "polite" pool
     "openalex_api_key": "",     # optional and free (openalex.org/settings/api): 10x the daily budget
-    "auto_fetch_time": "12:00",   # time of the daily automatic fetch (HH:MM), run by the Windows task
+    "auto_fetch_time": "12:00",   # time of the daily automatic fetch (HH:MM), run by the scheduled task (Windows Task Scheduler or cron)
     "new_days": 1,                # a paper stays in New this many days after it reached the radar, then waits in Unvoted
     "hide_below_score": 5,        # papers you have not voted on, with a score below this, skip New and wait in Unvoted (0-100)
     "fetch_on_start": True,       # run Fetch new by itself every time the app starts
@@ -557,7 +557,7 @@ def setup():
     notes = []
     if data.get("daily"):
         try:
-            if scheduler.task_installed() is not None:  # None: no Task Scheduler (not Windows)
+            if scheduler.task_installed() is not None:  # None: no scheduler on this system
                 scheduler.install_task(cfg["auto_fetch_time"])
                 notes.append(f"daily check at {cfg['auto_fetch_time']} installed")
         except Exception as e:
@@ -575,7 +575,7 @@ def setup():
 
 @app.route("/api/phone/status")
 def phone_status():
-    """Settings > Phone: server mode (background + start with Windows) and sharing through Tailscale."""
+    """Settings > Phone: server mode (background + start at sign-in) and sharing through Tailscale."""
     return jsonify(server_mode=phone.autostart_installed(), running_as_server="--server" in sys.argv,
                    tailscale=phone.tailscale_status(), guide=phone.TAILSCALE_GUIDE, https_guide=phone.HTTPS_GUIDE)
 
@@ -587,13 +587,13 @@ def phone_action():
         if action == "server_on":
             phone.install_autostart()
             show_tray()  # this app now stays on as the server: the icon appears at once
-            message = ("Server mode on: Article Radar keeps running in the background and starts with Windows. "
+            message = ("Server mode on: Article Radar keeps running in the background and starts when you sign in. "
                        "Closing this page no longer quits it.")
         elif action == "server_off":
             phone.remove_autostart()
             if "--server" not in sys.argv:
                 tray.stop()  # opened from run.bat: it quits again with the page, so no icon
-            message = "Server mode off: Article Radar no longer starts with Windows, and it quits when you close the page."
+            message = "Server mode off: Article Radar no longer starts when you sign in, and it quits when you close the page."
         elif action in ("share_on", "share_off"):
             message = phone.share(action == "share_on")
         else:
@@ -825,7 +825,7 @@ def schedule_status():
 
 @app.route("/api/schedule/task", methods=["POST"])
 def schedule_task():
-    """Install or remove the Windows scheduled task (only when you press the button)."""
+    """Install or remove the daily scheduled task (Windows Task Scheduler or cron) (only when you press the button)."""
     action = request.get_json().get("action")
     try:
         if action == "install":

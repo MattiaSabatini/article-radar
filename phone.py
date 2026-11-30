@@ -1,8 +1,9 @@
-"""Using Article Radar from the phone: server mode at Windows sign-in, and sharing through Tailscale.
+"""Using Article Radar from the phone: server mode at sign-in, and sharing through Tailscale.
 
 Both can be switched on and off from Settings > Phone (or with the .bat files and the README steps).
-  server mode  the app keeps running in the background and starts with Windows (a small .cmd in the
-               Startup folder: no administrator rights needed)
+  server mode  the app keeps running in the background and starts when you sign in: a small .cmd in the
+               Windows Startup folder, or a .desktop file in ~/.config/autostart on Linux (no administrator
+               rights needed)
   sharing      `tailscale serve` makes the page reachable, over https, only from your own devices.
                News Radar uses the plain address (port 443), so Article Radar is on port 8443 of the same PC.
 """
@@ -18,14 +19,20 @@ from pathlib import Path
 HERE = Path(__file__).parent
 PORT = 5000
 HTTPS_PORT = 8443  # one of the ports `tailscale serve` accepts (443, 8443, 10000); 443 is News Radar's
-STARTUP_FILE = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "Article Radar server.cmd"
-OLD_STARTUP_NAME = "arXiv Radar server.cmd"  # the app's name until November 2026
+WINDOWS = sys.platform == "win32"
+if WINDOWS:
+    STARTUP_FILE = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "Article Radar server.cmd"
+else:  # the XDG autostart folder, read by every common Linux desktop at sign-in
+    STARTUP_FILE = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "autostart" / "article-radar-server.desktop"
+OLD_STARTUP_NAME = "arXiv Radar server.cmd"  # the app's name until November 2026 (Windows only)
 TAILSCALE_GUIDE = "https://tailscale.com/download"
 HTTPS_GUIDE = "https://tailscale.com/kb/1153/enabling-https"
 
 
 def _pythonw() -> str:
-    """pythonw.exe of the environment the app runs in (no console window)."""
+    """The Python of the environment the app runs in, without a console window (pythonw.exe on Windows)."""
+    if not WINDOWS:
+        return sys.executable  # started from a desktop file or cron there is no terminal anyway
     exe = Path(sys.prefix) / "Scripts" / "pythonw.exe"
     return str(exe if exe.exists() else Path(sys.executable).with_name("pythonw.exe"))
 
@@ -38,6 +45,12 @@ def autostart_installed() -> bool:
 
 def install_autostart() -> None:
     STARTUP_FILE.parent.mkdir(parents=True, exist_ok=True)
+    if not WINDOWS:
+        STARTUP_FILE.write_text(
+            "[Desktop Entry]\nType=Application\nName=Article Radar server\n"
+            f"Exec=sh -c 'cd \"{HERE}\" && exec \"{_pythonw()}\" app.py --server'\n"
+            f"Icon={HERE / 'static' / 'icon-192.png'}\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n", encoding="utf-8")
+        return
     with open(STARTUP_FILE, "w", encoding="utf-8", newline="") as f:  # newline="": keep \r\n as written
         f.write(f'@echo off\r\ncd /d "{HERE}"\r\nstart "" "{_pythonw()}" app.py --server\r\n')
 
@@ -95,5 +108,9 @@ def share(on: bool) -> str:
             else [exe, "serve", f"--https={HTTPS_PORT}", "off"])  # only this port: News Radar stays shared
     r = _run(args)
     if r.returncode != 0:
-        raise RuntimeError((r.stderr or r.stdout or "tailscale serve failed").strip()[:400])
+        said = (r.stderr or r.stdout or "tailscale serve failed").strip()[:400]
+        if not WINDOWS and ("denied" in said.lower() or "permission" in said.lower()):
+            # on Linux tailscale needs root, unless you allow your user once
+            said += "  →  Run once in a terminal: sudo tailscale set --operator=$USER  , then try again."
+        raise RuntimeError(said)
     return "Shared on your Tailscale devices." if on else "No longer shared through Tailscale."

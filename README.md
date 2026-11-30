@@ -6,22 +6,28 @@ your time. **Article Radar reads them all and shows you those first.**
 It collects the new papers from arXiv and from the scientific journals you follow, ranks them by how close they are
 to **your** interests, and underlines the key sentence of each abstract so you can skim fast. It learns from a few
 papers you like (the *seeds*) and from your 👍 / 👎 votes, and can send you the best ones every day by Telegram or
-email. Everything runs on your own computer, with a small web page as the interface: no account, no cloud, no LLM.
+email. Everything runs on your own computer (Windows or Linux), with a small web page as the interface: no account,
+no cloud, no LLM. It also works on your phone, through your own private network.
 
 It is inspired by **[Scholar Inbox](https://www.scholar-inbox.com/)** (University of Tübingen), a free service
 that recommends papers in the same spirit; see *Credits* at the end.
 
 ## Requirements
-Windows 10 or 11 and [Python](https://www.python.org/downloads/) 3.10 or newer ("Add python.exe to PATH" ticked
-when installing). About 3 GB of disk for the Python packages and the model. The first start needs the internet.
+- **Windows** 10 or 11, or **Linux** (any recent distribution with a desktop; macOS should work like Linux but is
+  not tested).
+- [Python](https://www.python.org/downloads/) 3.9 or newer. On Windows tick "Add python.exe to PATH" when
+  installing; on Ubuntu/Debian: `sudo apt install python3 python3-venv`.
+- About 3 GB of disk on Windows (about 1.5 GB on Linux) for the Python packages and the model. The first start needs
+  the internet.
 
-## Quick start (Windows)
-1. Double-click **`run.bat`**. The first time it installs what it needs (a few minutes) and opens the app in the
-   browser.
+## Quick start
+1. **Windows:** double-click **`run.bat`**. **Linux:** in a terminal, in this folder, run **`sh run.sh`**.
+   The first time it installs what it needs (a few minutes) and opens the app in the browser.
 2. A **welcome page** shows the settings the author uses, already filled in. Change what you like:
    - your arXiv categories (`quant-ph`);
    - a few **papers you like**: paste their arXiv IDs or links, 5–10 is a good start;
-   - ☑ check for new papers **every day at 12:00**, also with the app closed;
+   - ☑ check for new papers **every day at 12:00**, also with the app closed (Windows Task Scheduler, or cron on
+     Linux);
    - ☑ fetch new papers every time the app opens;
    - ☑ put an Article Radar icon on the desktop.
 
@@ -30,7 +36,8 @@ when installing). About 3 GB of disk for the Python packages and the model. The 
 3. **Vote** on the papers in **New**: 👍 Interesting or 👎 Not interested. That is all: the order improves with
    every vote, and new papers arrive by themselves.
 
-Next time, open the app from the desktop icon (or `run.bat`). Everything can be changed later in **Settings**.
+Next time, open the app from the desktop icon (on Linux also from the applications menu), or with `run.bat` /
+`run.sh`. Everything can be changed later in **Settings**.
 
 ## Everyday use
 - **New**: the papers that reached the radar in the last day, best match first. **Unvoted**: the older papers you
@@ -53,7 +60,7 @@ When you close the browser window the app quits by itself (a download in progres
 | Categories | the arXiv categories to follow | `quant-ph` |
 | Journals | the journals to follow, through [OpenAlex](https://openalex.org); search and add them in Settings | a list of physics and optics journals |
 | Seeds | papers you like: paste arXiv IDs or links | (from the welcome page) |
-| Daily automatic fetch | a Windows task that fetches every day, even with the app closed; if the PC was off, it runs when it is on again | every day at 12:00 |
+| Daily automatic fetch | a scheduled task (Windows Task Scheduler, or cron on Linux) that fetches every day, even with the app closed; if the PC was off, it runs when it is on again | every day at 12:00 |
 | When the app starts | run Fetch new every time the app opens | on |
 | New tab | how many days a paper stays in New | 1 |
 | Low matches | below this score a paper goes to Unvoted | 5 |
@@ -74,11 +81,13 @@ papers already sent are left out. With a **minimum match** above 0 a quiet day s
 ### On the phone
 The radar keeps running on this PC and the phone opens its page through **Tailscale**, a free private network that
 links only your own devices (nothing is opened to the internet).
-1. Settings > Phone: tick **Keep Article Radar running in the background**. It then starts with Windows, with a
+1. Settings > Phone: tick **Keep Article Radar running in the background**. It then starts when you sign in, with a
    red radar icon next to the clock (click: open; right click: Fetch new now, Quit), and it does not quit when you
-   close the browser. No administrator rights needed.
+   close the browser. No administrator rights needed. (On Linux the icon needs a system tray: on GNOME, the
+   *AppIndicator* extension; without it the server runs all the same.)
 2. Install Tailscale ([tailscale.com/download](https://tailscale.com/download)) on the PC and on the phone, signed in
    with the same account. In the Tailscale admin console (DNS page) switch on **MagicDNS** and **HTTPS certificates**.
+   On Linux, also run once `sudo tailscale set --operator=$USER`, so that the app may share the page.
 3. Settings > Phone: tick **Share it on my phone**. The address appears there, like
    `https://your-pc.your-tailnet.ts.net:8443` (port 8443, because News Radar, if you use it, has the plain address).
 4. On the phone open that address in Chrome, then menu > **Add to Home screen**: Article Radar gets its own icon and
@@ -127,9 +136,11 @@ Everything lives in `data/` (not in the repository):
 | `abstract_sentences.csv`, `highlighter.pkl` | the Scholar Inbox sentence data and the classifier for the key sentence |
 | `auto_fetch.log` | one line per automatic fetch (and digest) |
 
-**Backup.** `backup_data.bat` copies `seeds.csv`, `feedback.csv` and `journals.csv` into `databackup/`, to keep on a
-cloud drive or in a **private** fork of this repository (your votes are personal: never in a public one). To restore, copy them back into `data/` and start the app; see
-`databackup/README.md`. Without `papers.db` you lose only the papers you never voted on: Fetch and Backfill bring
+**Backup.** Your progress is in three small files: `seeds.csv`, `feedback.csv` and `journals.csv`. `backup_data.bat`
+(Windows) copies them into `databackup/`; on Linux:
+`mkdir -p databackup && cp data/seeds.csv data/feedback.csv data/journals.csv databackup/`. Keep that
+folder on a cloud drive, a USB stick or in a **private** repository (your votes are personal: never in a public one).
+To restore, copy them back into `data/` and start the app; see `databackup/README.md`. Without `papers.db` you lose only the papers you never voted on: Fetch and Backfill bring
 most of them back.
 
 `config.json` holds your settings, keys and passwords. It and `data/` are in `.gitignore`: **never commit them**.
@@ -165,17 +176,26 @@ journal has its own look-back, in the `days` column of `journals.csv`:
 
 <details><summary>The daily task by hand</summary>
 
-The welcome page and Settings > *Install / update daily task* create a Windows scheduled task that runs
-`fetch_now.py`. If Windows answers "Access is denied", right-click `install_daily_task.bat` and choose **Run as
-administrator** (`install_daily_task.bat 08:30` for another time); `remove_daily_task.bat` removes it. A failed
-install is logged in `data/task_install.log`.
+The welcome page and Settings > *Install / update daily task* create a scheduled task that runs `fetch_now.py`.
+
+**Windows:** a task of the Task Scheduler. If Windows answers "Access is denied", right-click
+`install_daily_task.bat` and choose **Run as administrator** (`install_daily_task.bat 08:30` for another time);
+`remove_daily_task.bat` removes it. A failed install is logged in `data/task_install.log`.
+
+**Linux:** two lines in your crontab (`crontab -l` shows them, both ending with `# Article Radar daily fetch`): one
+every day at the chosen time, and one at the start of the computer that fetches only if today's run was missed
+(`fetch_now.py --if-missed`). Your other cron lines are never touched. cron must be installed and running (on
+Ubuntu/Debian it is; otherwise `sudo apt install cron`). cron does not run while the laptop sleeps: the next run then
+catches up the missed days by itself.
 </details>
 
 <details><summary>Python environment</summary>
 
 `run.bat` creates the environment in `C:\arxiv-radar-venv`, a short path, because Windows limits paths to 260
-characters and torch has deeply nested files. The desktop icon starts the app without a console window. To keep the
-app running after the browser is closed without the phone setup, set `"quit_on_close": false` in `config.json`.
+characters and torch has deeply nested files. `run.sh` creates it in `~/.article-radar-venv`, and installs the
+CPU-only version of torch (much smaller; the app does not use a graphics card). The desktop icon starts the app
+without a console window. To keep the app running after the browser is closed without the phone setup, set
+`"quit_on_close": false` in `config.json`.
 </details>
 
 ## Credits

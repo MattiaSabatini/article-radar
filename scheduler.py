@@ -1,8 +1,10 @@
-"""Daily automatic Fetch new, run by the Windows Task Scheduler (works with the app closed).
+"""Daily automatic Fetch new, run by the system even with the app closed: the Windows Task Scheduler on
+Windows, cron on Linux (and macOS).
 
 The settings page has a time box and Install / Remove buttons. Installing creates a task that
 runs fetch_now.py every day at that time. If the PC was off at that time, the task runs as soon
-as it is on again. fetch_now.py writes the day of its last run to a small state file.
+as it is on again (on Linux: at the next start of the computer, see CRON_*). fetch_now.py writes
+the day of its last run to a small state file.
 """
 from __future__ import annotations
 
@@ -19,6 +21,8 @@ import db
 TASK_NAME = "Article Radar daily fetch"
 OLD_TASK_NAME = "arXiv Radar daily fetch"  # the app's name until November 2026
 HERE = Path(__file__).parent
+WINDOWS = sys.platform == "win32"
+CRON_MARK = "# Article Radar daily fetch"  # ends our lines in the crontab, so we change only those
 
 
 def _state_file() -> Path:
@@ -84,7 +88,10 @@ def install_script(at: str) -> str:
 
 
 def task_installed() -> bool | None:
-    """True/False, or None if Task Scheduler is not available (not Windows)."""
+    """True/False, or None if there is no scheduler (no Task Scheduler on Windows, no cron elsewhere)."""
+    if not WINDOWS:
+        lines = _crontab()
+        return None if lines is None else any(CRON_MARK in line for line in lines)
     try:
         return _run(["schtasks", "/Query", "/TN", TASK_NAME]).returncode == 0
     except OSError:
@@ -125,6 +132,8 @@ def _log_failure(details: str) -> None:
 
 
 def install_task(at: str) -> str:
+    if not WINDOWS:
+        return _install_cron(at)
     script = install_script(at)  # also validates the time
     t = parse_time(at)
     when = f"every day at {t[0]:02d}:{t[1]:02d}, with the app closed"
@@ -141,6 +150,12 @@ def install_task(at: str) -> str:
 
 
 def remove_task() -> str:
+    if not WINDOWS:
+        lines = _crontab()
+        if lines is None:
+            raise RuntimeError("cron is not installed on this computer")
+        _write_crontab([line for line in lines if CRON_MARK not in line])
+        return "Task removed."
     r = _run(["schtasks", "/Delete", "/TN", TASK_NAME, "/F"])
     if r.returncode != 0:
         raise RuntimeError((r.stderr or r.stdout).strip() or "could not remove the task")
@@ -149,6 +164,8 @@ def remove_task() -> str:
 
 def rename_old_task(at: str) -> bool:
     """The task of the app's old name (arXiv Radar) becomes the new one, at the same time. True if it was there."""
+    if not WINDOWS:
+        return False  # the app was renamed before it ran on Linux
     try:
         if _run(["schtasks", "/Query", "/TN", OLD_TASK_NAME]).returncode != 0:
             return False
@@ -157,3 +174,44 @@ def rename_old_task(at: str) -> bool:
     install_task(at)  # the new one first: if this fails, the old one keeps working
     _run(["schtasks", "/Delete", "/TN", OLD_TASK_NAME, "/F"])
     return True
+
+
+# ---- cron (Linux, macOS) ------------------------------------------------------------------
+# Two lines in your crontab, both ending with CRON_MARK: one every day at the chosen time, and one when the
+# computer starts (@reboot) that fetches only if today's run was missed because the computer was off
+# (fetch_now.py --if-missed). cron does not run what it missed while the laptop was asleep; the next run then
+# catches up the missed days by itself (see "Missed days are caught up" in the README).
+
+def _crontab() -> list[str] | None:
+    """The lines of your crontab ([] if you have none yet), or None if cron is not installed."""
+    try:
+        r = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
+    except OSError:
+        return None
+    return r.stdout.splitlines() if r.returncode == 0 else []  # "no crontab for <user>": empty
+
+
+def _write_crontab(lines: list[str]) -> None:
+    r = subprocess.run(["crontab", "-"], input="".join(line + "\n" for line in lines), capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(_said(r))
+
+
+def cron_lines(at: str) -> list[str]:
+    t = parse_time(at)
+    if t is None:
+        raise ValueError(f"'{at}' is not a valid time (use HH:MM)")
+    run = f'cd "{HERE}" && "{sys.executable}" fetch_now.py'
+    return [f"{t[1]} {t[0]} * * * {run} >/dev/null 2>&1 {CRON_MARK}",
+            f"@reboot sleep 120 && {run} --if-missed >/dev/null 2>&1 {CRON_MARK}"]
+
+
+def _install_cron(at: str) -> str:
+    lines = _crontab()
+    if lines is None:
+        raise RuntimeError("cron is not installed on this computer (for example: sudo apt install cron)")
+    new = cron_lines(at)  # also validates the time
+    _write_crontab([line for line in lines if CRON_MARK not in line] + new)
+    t = parse_time(at)
+    return (f"Task installed (cron): every day at {t[0]:02d}:{t[1]:02d}, with the app closed. If the computer was "
+            "off at that time, it runs when the computer starts again.")

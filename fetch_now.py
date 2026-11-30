@@ -1,8 +1,14 @@
 """Fetch new papers without opening the web page. Run: python fetch_now.py
 
-This is what the Windows scheduled task runs. It does the same as the Fetch new button, then sends the
-digest (email and/or Telegram) if it is enabled and due, and appends a line to data/auto_fetch.log.
+This is what the daily scheduled task runs (Windows Task Scheduler, or cron on Linux). It does the same as the
+Fetch new button, then sends the digest (email and/or Telegram) if it is enabled and due, and appends a line to
+data/auto_fetch.log.
+
+--if-missed (cron, when the computer starts): only if today's run is due and has not happened yet, because the
+computer was off at that time.
 """
+from __future__ import annotations
+
 import sys
 from datetime import datetime
 
@@ -14,8 +20,17 @@ import pipeline
 import scheduler
 
 
+def missed_today(now: datetime | None = None) -> bool:
+    """The daily time has passed and there was no run today."""
+    now = now or datetime.now()
+    t = scheduler.parse_time(app.load_config()["auto_fetch_time"]) or (12, 0)
+    return scheduler.last_run() != now.date().isoformat() and (now.hour, now.minute) >= t
+
+
 def main() -> int:
     db.init()
+    if "--if-missed" in sys.argv and not missed_today():
+        return 0
     try:
         app.job_update(automatic=True)  # the automatic task also does the weekly deep pass
         message, ok = app.status["message"], True
