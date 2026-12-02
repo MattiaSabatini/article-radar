@@ -274,10 +274,15 @@ def lookup_abstracts(rows: list, title_limit: int = 40, progress=None) -> tuple[
     todo = [r for r in rows if r["id"] not in found][:title_limit]
     norm = lambda t: re.sub(r"\W+", "", t.lower())
     for n, r in enumerate(todo, 1):
+        if fetch.denied_until():  # arXiv denied access (HTTP 403): no more requests, the rest waits for next run
+            break
         q = 'ti:"' + re.sub(r"[^A-Za-z0-9 ]+", " ", r["title"]) + '"'
         try:
             hit = next(iter(client.results(arxiv.Search(query=q, max_results=1))), None)
-        except Exception:
+        except Exception as e:
+            if fetch.is_denied(e):
+                fetch.mark_denied()
+                break
             hit = None
         if hit and norm(hit.title) == norm(r["title"]):
             found[r["id"]] = " ".join(hit.summary.split())
@@ -299,10 +304,15 @@ def title_lookup(client, title: str, waits=TITLE_WAITS, on_wait=None) -> str | N
     q = 'ti:"' + re.sub(r"[^A-Za-z0-9 ]+", " ", title or "") + '"'
     norm = lambda t: re.sub(r"\W+", "", (t or "").lower())
     for wait in tuple(waits) + (None,):
+        if fetch.denied_until():  # arXiv denied access recently (HTTP 403): send nothing
+            return None
         try:
             hit = next(iter(client.results(arxiv.Search(query=q, max_results=1))), None)
             return " ".join(hit.summary.split()) if hit and norm(hit.title) == norm(title) else ""
-        except Exception:
+        except Exception as e:
+            if fetch.is_denied(e):  # a 403 is never retried
+                fetch.mark_denied()
+                return None
             if wait is None:
                 return None
             if on_wait:

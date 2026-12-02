@@ -1,11 +1,14 @@
 """Download metadata from arXiv."""
 from __future__ import annotations
 
+import json
 import re
 import time
 from datetime import date, datetime, timedelta, timezone
 
 import arxiv
+
+import db
 
 _VERSION = re.compile(r"v\d+$")
 ID_RE = re.compile(r"(\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})")
@@ -43,6 +46,42 @@ class ArxivIncomplete(Exception):
 RETRY_WAITS = (20, 60, 120, 240)
 _RETRYABLE = (429, 500, 502, 503, 504)
 
+# HTTP 403 is not a rate limit: arXiv has denied access to this address, and it treats more requests after a
+# 403 as an attack (info.arxiv.org/help/api). So after a 403 the app sends nothing to arXiv for a while.
+DENIED_PAUSE_HOURS = 3  # short enough to notice soon that the block is over, long enough not to insist
+
+
+def _denied_file():
+    return db.DB_PATH.parent / "arxiv_denied.json"
+
+
+def denied_until() -> datetime | None:
+    """While arXiv's last HTTP 403 is recent, the time until which the app leaves arXiv alone; else None."""
+    try:
+        since = datetime.fromisoformat(json.loads(_denied_file().read_text(encoding="utf-8"))["since"])
+    except (OSError, ValueError, KeyError):
+        return None
+    until = since + timedelta(hours=DENIED_PAUSE_HOURS)
+    return until if datetime.now(timezone.utc) < until else None
+
+
+def mark_denied() -> None:
+    _denied_file().parent.mkdir(exist_ok=True)
+    _denied_file().write_text(json.dumps({"since": datetime.now(timezone.utc).isoformat()}), encoding="utf-8")
+
+
+def is_denied(e: Exception) -> bool:
+    return isinstance(e, arxiv.HTTPError) and e.status == 403
+
+
+class ArxivDenied(Exception):
+    """arXiv answered HTTP 403 (access denied), now or in the last DENIED_PAUSE_HOURS hours."""
+
+    def __init__(self):
+        until = denied_until()
+        when = f" until {until.astimezone():%d/%m %H:%M}" if until else ""
+        super().__init__(f"arXiv denied access to this computer (HTTP 403): no request is sent to arXiv{when}")
+
 
 def _gather(search: arxiv.Search, cutoff: datetime | None = None, on_wait=None) -> list[dict]:
     """Every result of the search (newest first), stopping at `cutoff` if given.
@@ -51,6 +90,8 @@ def _gather(search: arxiv.Search, cutoff: datetime | None = None, on_wait=None) 
     and carries on from the paper where it stopped (no paper is downloaded twice). If arXiv keeps refusing,
     ArxivIncomplete carries what was downloaded, so that it is not thrown away.
     """
+    if denied_until():
+        raise ArxivIncomplete([], ArxivDenied())
     out: list[dict] = []
     attempt = 0
     while True:
@@ -61,6 +102,9 @@ def _gather(search: arxiv.Search, cutoff: datetime | None = None, on_wait=None) 
                 out.append(_to_dict(r))
             return out
         except (arxiv.HTTPError, arxiv.UnexpectedEmptyPageError) as e:
+            if is_denied(e):  # never retry a 403: stop, keep what arrived, and pause arXiv for a while
+                mark_denied()
+                raise ArxivIncomplete(out, ArxivDenied()) from e
             if isinstance(e, arxiv.HTTPError) and e.status not in _RETRYABLE:
                 raise
             if attempt >= len(RETRY_WAITS):
