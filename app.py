@@ -388,6 +388,7 @@ def _job_update(automatic: bool) -> None:
     step("Embeddings", 1, 1)
     notes = (["weekly deep pass"] if deep else []) +         ([f"{max(plan['gap_arxiv'], plan['gap_journals'])} missed days caught up"] if plan["gap_arxiv"] or plan["gap_journals"] else [])
     say(summary("Done" + (f" ({', '.join(notes)})" if notes else ""), n_arxiv, n_journal, found, problems + failed))
+    status["fetched_ok_at"] = datetime.now()  # a fetch that worked clears the red tray icon of an older failure
 
 
 def job_backfill(months: int) -> None:
@@ -469,7 +470,7 @@ def index():
 @app.route("/manifest.webmanifest")
 def manifest():
     data = {"name": "Article Radar", "short_name": "Article Radar", "start_url": "/", "scope": "/",
-            "display": "standalone", "background_color": "#f6f7f9", "theme_color": "#9b0014",
+            "display": "standalone", "background_color": "#f6f7f9", "theme_color": "#ef7d00",
             "icons": [{"src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png"},
                       {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png"}]}  # transparent icon: no "maskable" variant, the phone puts it on its own background
     return Response(json.dumps(data), mimetype="application/manifest+json")
@@ -978,10 +979,34 @@ def tray_text() -> str:
     return "Article Radar: on" + (f" · last automatic fetch {last}" if last else "") + " · click to open"
 
 
+def tray_problem() -> "str | None":
+    """What needs a look, for the red tray icon; None when all is well (orange icon). In order: the last download
+    started in the app failed; arXiv denied access and the app is pausing it; the last automatic fetch wrote an
+    ERROR in data/auto_fetch.log and no fetch has worked since."""
+    if status["running"]:
+        return None
+    if status.get("error"):
+        return f"the last download failed ({status['error']})"
+    until = fetch.denied_until()
+    if until:
+        return f"arXiv denied access (HTTP 403); next try at {until.astimezone():%H:%M}"
+    try:
+        with open(db.DB_PATH.parent / "auto_fetch.log", encoding="utf-8") as f:
+            last = f.read().rstrip("\n").rsplit("\n", 1)[-1]
+        when = datetime.strptime(last[:16], "%Y-%m-%d %H:%M")
+    except (OSError, ValueError):
+        return None
+    ok_since = status.get("fetched_ok_at")
+    if "ERROR" in last and not (ok_since and ok_since > when):
+        return f"the automatic fetch of {when:%d/%m %H:%M} had an error (see data/auto_fetch.log)"
+    return None
+
+
 def show_tray() -> bool:
-    """The radar icon next to the clock: click to open, right click for Fetch new now / Quit."""
+    """The radar icon next to the clock: click to open, right click for Fetch new now / Quit. Orange, red while
+    tray_problem() finds something."""
     return tray.start(f"http://127.0.0.1:{phone.PORT}", fetch_now=lambda: start_job(job_update),
-                      describe=tray_text, before_quit=feedback.FEEDBACK.flush)
+                      describe=tray_text, before_quit=feedback.FEEDBACK.flush, problem=tray_problem)
 
 
 def already_running() -> bool:

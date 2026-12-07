@@ -81,10 +81,13 @@ papers already sent are left out. With a **minimum match** above 0 a quiet day s
 ### On the phone
 The radar keeps running on this PC and the phone opens its page through **Tailscale**, a free private network that
 links only your own devices (nothing is opened to the internet).
-1. Settings > Phone: tick **Keep Article Radar running in the background**. It then starts when you sign in, with a
-   red radar icon next to the clock (click: open; right click: Fetch new now, Quit), and it does not quit when you
+1. Settings > Phone: tick **Keep Article Radar running in the background**. It then starts when you sign in, with an
+   orange radar icon next to the clock (click: open; right click: Fetch new now, Quit), and it does not quit when you
    close the browser. No administrator rights needed. (On Linux the icon needs a system tray: on GNOME, the
    *AppIndicator* extension; without it the server runs all the same.)
+   The icon turns **red** while something needs a look: the last download failed, the last automatic fetch wrote an
+   error in `data/auto_fetch.log`, or arXiv denied access for a while (HTTP 403). Hover over it to read what; it is
+   orange again as soon as a fetch works.
 2. Install Tailscale ([tailscale.com/download](https://tailscale.com/download)) on the PC and on the phone, signed in
    with the same account. In the Tailscale admin console (DNS page) switch on **MagicDNS** and **HTTPS certificates**.
    On Linux, also run once `sudo tailscale set --operator=$USER`, so that the app may share the page.

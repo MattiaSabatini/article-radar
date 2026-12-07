@@ -1,4 +1,4 @@
-"""The Article Radar icon on the desktop: a shortcut with the red radar symbol that opens the app.
+"""The Article Radar icon on the desktop: a shortcut with the orange radar symbol that opens the app.
 
 It is offered on the welcome page of the first start, and made (again) with the button in Settings > Desktop icon.
 Double-click: opens the page; if the app is not running yet it starts it without a console window (like run.bat
