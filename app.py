@@ -117,6 +117,10 @@ def say(msg: str) -> None:
     status["message"] = msg
 
 
+class NoSourcesAvailable(RuntimeError):
+    """No complete source check. Keep the last successful run available for catch-up."""
+
+
 def _reserve_download(lease: ExitStack) -> bool:
     """Reserve the download before changing any settings or accepting a job."""
     with status_lock:
@@ -149,6 +153,8 @@ def start_job(fn, *, reservation=None) -> bool:
         try:
             with lease:
                 fn()
+        except NoSourcesAvailable as e:
+            status["error"] = str(e)
         except Exception as e:  # shown in the UI
             status["error"] = f"{type(e).__name__}: {e}"
         finally:
@@ -211,20 +217,27 @@ def ensure_lookbacks(all_journals: list, contact: str = "") -> bool:
     return changed
 
 
-def fetch_journal_papers(cfg: dict, days: int, mark_new: bool = True, extra: int = 0) -> tuple[int, list]:
-    """Download recent papers of every enabled journal. Returns (new papers, failed journals).
+def fetch_journal_papers(cfg: dict, days: int, mark_new: bool = True, extra: int = 0) -> tuple[int, list, int]:
+    """Return new papers, problems and the number of journal checks that completed.
 
     `days` is the general look-back; a journal with its own "days" in journals.csv looks back at least that
     far, plus `extra` days (the days missed since the last download that worked).
     """
     all_journals = get_journals()
-    new, failed = 0, []
+    new, failed, checked = 0, [], 0
     # rows added by hand with only a name (or an ISSN): look up their OpenAlex id once
     changed = False
     for j in all_journals:
         if j["enabled"] and not journallist.is_resolved(j["id"]):
             say(f"Looking up journal: {j['name']}…")
-            found = journals.resolve(j["id"] or j["name"], cfg["contact_email"])
+            try:
+                found = journals.resolve(j["id"] or j["name"], cfg["contact_email"])
+            except journals.RateLimited as e:
+                failed.append(f"stopped at {j['name']}: {e}")
+                return new, failed, checked
+            except (OSError, ValueError) as e:
+                failed.append(f"{j['name']} ({type(e).__name__})")
+                continue
             if found:
                 j["name"], j["id"], changed = found["name"], found["id"], True
             else:
@@ -243,13 +256,14 @@ def fetch_journal_papers(cfg: dict, days: int, mark_new: bool = True, extra: int
             new += pipeline.save_papers(
                 journals.fetch_journal(src, since, cfg["max_per_journal"], cfg["contact_email"]), mark_new
             )
+            checked += 1  # Empty responses and papers already stored still count.
         except journals.RateLimited as e:  # no point in trying the other journals
             failed.append(f"stopped at {src['name']}: {e}")
             break
         except Exception as e:
             failed.append(f"{src['name']} ({type(e).__name__})")
     step("Journals", 1, 1)
-    return new, failed
+    return new, failed, checked
 
 
 ARXIV_WINDOW_DAYS = 7      # backfill asks arXiv one week at a time: an error loses one week, not everything
@@ -414,7 +428,9 @@ def _job_update(automatic: bool) -> None:
     # journals first: OpenAlex is reliable, while arXiv sometimes refuses requests for minutes (HTTP 429/503);
     # this way the journal papers are there even if arXiv makes you wait
     jdays = max(int(cfg["journals_days_back"]), JOURNAL_MIN_DAYS)
-    n_journal, failed = fetch_journal_papers(cfg, max(jdays, DEEP_JOURNAL_DAYS) if deep else jdays, extra=plan["gap_journals"])
+    n_journal, failed, journals_checked = fetch_journal_papers(
+        cfg, max(jdays, DEEP_JOURNAL_DAYS) if deep else jdays, extra=plan["gap_journals"]
+    )
     journals_ok = all(f.endswith("(not found)") for f in failed)
     say("Downloading papers from arXiv…")
     step("arXiv")
@@ -426,13 +442,24 @@ def _job_update(automatic: bool) -> None:
         papers = fetch.recent(cfg["categories"], days, on_wait=lambda s: say(f"arXiv asked to slow down: waiting {s} s…"))
     except fetch.ArxivIncomplete as e:  # keep what was downloaded; the next fetch adds the missed days to its window
         papers, arxiv_ok = e.partial, False
-        problems = [f"arXiv refused more requests ({e}): {len(papers)} papers saved, the others come with the next fetch"]
+        problems = [f"arXiv check incomplete ({e}), {len(papers)} papers received"]
+    except OSError as e:
+        papers, arxiv_ok = [], False
+        problems = [f"arXiv unavailable ({type(e).__name__})"]
     n_arxiv = pipeline.save_papers(papers)
     step("arXiv", 1, 1)
+    if not arxiv_ok and not journals_checked:
+        message = "No source completed its check. " + ", ".join(problems + failed)
+        if papers:
+            try:
+                finish_papers(cfg)  # Keep usable results from earlier pages of an interrupted request.
+            except Exception as e:
+                raise NoSourcesAvailable(f"{message}. Could not process saved papers ({type(e).__name__}).") from e
+        raise NoSourcesAvailable(message)
     found = finish_papers(cfg)
     if arxiv_ok:
         state["arxiv_ok"] = today.isoformat()
-    if journals_ok:
+    if journals_checked and journals_ok:
         state["journals_ok"] = today.isoformat()
     if deep and arxiv_ok and journals_ok:
         state["deep"] = today.isoformat()
@@ -448,7 +475,7 @@ def job_backfill(months: int) -> None:
     cfg = load_config()
     days = months * 31
     n_arxiv, failed_arxiv = fetch_arxiv_range(cfg, days)
-    n_journal, failed_journals = fetch_journal_papers(cfg, days, mark_new=False)
+    n_journal, failed_journals, _ = fetch_journal_papers(cfg, days, mark_new=False)
     found = finish_papers(cfg)
     say(summary(f"Backfill of {months} months done", n_arxiv, n_journal, found, failed_arxiv + failed_journals))
 

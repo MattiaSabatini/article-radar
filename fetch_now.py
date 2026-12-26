@@ -41,6 +41,9 @@ def _scheduled_fetch() -> tuple[str, bool]:
         app.run_update_locked(automatic=True)  # the automatic task also does the weekly deep pass
         message, ok = app.status["message"], True
         scheduler.mark_run()
+    except app.NoSourcesAvailable as e:
+        # Leave the digest due for the next successful fetch.
+        return f"ERROR {e}" + backup_note, False
     except Exception as e:
         message, ok = f"ERROR {type(e).__name__}: {e}", False
     message += backup_note
@@ -74,6 +77,9 @@ def main() -> int:
         _log(f"ERROR {type(exc).__name__}: {exc}")
         return 1
 
+    if not ok:
+        _log(message)
+        return 1
     # Background work can take hours. It must not reserve the main download slot.
     # the key sentence of the new abstracts, so the page shows them at once
     try:
@@ -88,7 +94,7 @@ def main() -> int:
     except Exception as e:
         message += f" | abstract search ERROR: {e}"
     _log(message)
-    return 0 if ok else 1
+    return 0
 
 
 if __name__ == "__main__":

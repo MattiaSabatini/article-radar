@@ -35,7 +35,7 @@ def _client() -> arxiv.Client:
 
 
 class ArxivIncomplete(Exception):
-    """arXiv kept refusing (rate limit, server error). `partial` holds the papers downloaded before that."""
+    """An interrupted arXiv request. `partial` holds the papers received before the failure."""
 
     def __init__(self, partial: list[dict], error: Exception):
         super().__init__(f"{type(error).__name__}: {error}")
@@ -105,15 +105,18 @@ def _gather(search: arxiv.Search, cutoff: datetime | None = None, on_wait=None) 
             if is_denied(e):  # never retry a 403: stop, keep what arrived, and pause arXiv for a while
                 mark_denied()
                 raise ArxivIncomplete(out, ArxivDenied()) from e
-            if isinstance(e, arxiv.HTTPError) and e.status not in _RETRYABLE:
-                raise
-            if attempt >= len(RETRY_WAITS):
+            if (isinstance(e, arxiv.HTTPError) and e.status not in _RETRYABLE) or attempt >= len(RETRY_WAITS):
                 raise ArxivIncomplete(out, e) from e
             wait = RETRY_WAITS[attempt]
             attempt += 1
             if on_wait:
                 on_wait(wait)
             time.sleep(wait)
+        except OSError as e:
+            # A network interruption can happen after one or more complete pages.
+            if not out:
+                raise
+            raise ArxivIncomplete(out, e) from e
 
 
 def recent(categories: list[str], days: int, max_results: int | None = None, on_wait=None) -> list[dict]:

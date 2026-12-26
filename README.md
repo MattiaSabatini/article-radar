@@ -239,6 +239,9 @@ journal has its own look-back, in the `days` column of `journals.csv`:
 - **Every download** is short: arXiv 5 days, each journal its own `days` (about 60 OpenAlex requests, half a minute).
 - **Missed days are caught up**: if a download fails or does not run (PC off), the next one adds the missed days, up
   to 60 (`data/download_state.json`); for longer breaks use Backfill.
+- A scheduled download counts as successful when arXiv or at least one journal completes its check, even
+  with no new papers. When every check fails, the app reports an error, keeps the previous successful
+  dates and leaves the digest due. Papers received before an interruption stay in the archive.
 - **Once a week the automatic task does a deep pass**: every journal 200 days back and arXiv 14 days (about 300
   OpenAlex requests, 3-5 minutes, in the scheduled task so you do not wait for it).
 - Manual, startup and scheduled downloads, first-time setup, Backfill and seed imports share an operating
