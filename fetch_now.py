@@ -28,10 +28,8 @@ def missed_today(now: datetime | None = None) -> bool:
     return scheduler.last_run() != now.date().isoformat() and (now.hour, now.minute) >= t
 
 
-def main() -> int:
-    db.init()
-    if "--if-missed" in sys.argv and not missed_today():
-        return 0
+def _scheduled_fetch() -> tuple[str, bool]:
+    """Keep the backup, fetch, completion record and digest under the same lock."""
     backup_note = ""
     try:
         saved = local_backup.weekly()
@@ -40,7 +38,7 @@ def main() -> int:
     except Exception as e:
         backup_note = f" | local backup ERROR ({type(e).__name__})"
     try:
-        app.job_update(automatic=True)  # the automatic task also does the weekly deep pass
+        app.run_update_locked(automatic=True)  # the automatic task also does the weekly deep pass
         message, ok = app.status["message"], True
         scheduler.mark_run()
     except Exception as e:
@@ -53,6 +51,30 @@ def main() -> int:
             message += f" | {sent}"
     except Exception as e:
         message += f" | digest ERROR: {e}"
+    return message, ok
+
+
+def _log(message: str) -> None:
+    with open(db.DB_PATH.parent / "auto_fetch.log", "a", encoding="utf-8") as f:
+        f.write(f"{datetime.now():%Y-%m-%d %H:%M}  {message}\n")
+    print(message)
+
+
+def main() -> int:
+    try:
+        with scheduler.download_lock() as acquired:
+            if not acquired:
+                _log("Another download is running. Skipped this automatic fetch.")
+                return 0
+            if "--if-missed" in sys.argv and not missed_today():
+                return 0
+            db.init()
+            message, ok = _scheduled_fetch()
+    except OSError as exc:
+        _log(f"ERROR {type(exc).__name__}: {exc}")
+        return 1
+
+    # Background work can take hours. It must not reserve the main download slot.
     # the key sentence of the new abstracts, so the page shows them at once
     try:
         n = highlight.fill(app.load_config()["model"], max_minutes=30)
@@ -65,9 +87,7 @@ def main() -> int:
         message += f" | abstracts on arXiv: {r['found']} found, {r['searched']} searched" + (f" ({r['stopped']})" if r["stopped"] else "")
     except Exception as e:
         message += f" | abstract search ERROR: {e}"
-    with open(db.DB_PATH.parent / "auto_fetch.log", "a", encoding="utf-8") as f:
-        f.write(f"{datetime.now():%Y-%m-%d %H:%M}  {message}\n")
-    print(message)
+    _log(message)
     return 0 if ok else 1
 
 

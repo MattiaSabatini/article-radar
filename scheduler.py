@@ -8,11 +8,13 @@ the day of its last run to a small state file.
 """
 from __future__ import annotations
 
+import errno
 import getpass
 import json
 import re
 import subprocess
 import sys
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 
@@ -23,6 +25,46 @@ OLD_TASK_NAME = "arXiv Radar daily fetch"  # the app's name until November 2026
 HERE = Path(__file__).parent
 WINDOWS = sys.platform == "win32"
 CRON_MARK = "# Article Radar daily fetch"  # ends our lines in the crontab, so we change only those
+
+
+@contextmanager
+def _try_lock(name: str):
+    """Try once. Never unlink the file: all contenders must lock the same file."""
+    path = db.DB_PATH.parent / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as handle:
+        handle.seek(0)
+        fd = handle.fileno()
+        try:
+            if WINDOWS:
+                import msvcrt
+                # Byte zero can be locked even on an empty file.
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                raise
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            if WINDOWS:
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def download_lock():
+    """Shared by the web app, scheduler and profile restore."""
+    return _try_lock("download.lock")
+
+
+def abstracts_lock():
+    """The slow background search has its own slot so it cannot block a daily fetch."""
+    return _try_lock("abstracts.lock")
 
 
 def _state_file() -> Path:

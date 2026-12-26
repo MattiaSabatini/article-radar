@@ -10,6 +10,7 @@ import time
 import uuid
 import webbrowser
 from collections import OrderedDict
+from contextlib import ExitStack
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -114,20 +115,41 @@ def say(msg: str) -> None:
 
 
 def start_job(fn) -> bool:
+    """Reserve the download before accepting work, including seeds, CSV imports and backfill."""
     with status_lock:
         if status["running"]:
+            return False
+        # Acquire before returning to the UI. The worker keeps the same open handle.
+        lease = ExitStack()
+        try:
+            if not lease.enter_context(scheduler.download_lock()):
+                lease.close()
+                status.update(error=None, message="Another download is running. Please try again when it finishes.",
+                              progress=None, step="")
+                return False
+        except OSError as exc:
+            status.update(error=f"Cannot lock the download ({type(exc).__name__}). Check the data folder.",
+                          message="", progress=None, step="")
             return False
         status.update(running=True, error=None, message="Starting…", progress=None, step="")
 
     def runner():
         try:
-            fn()
+            with lease:
+                fn()
         except Exception as e:  # shown in the UI
             status["error"] = f"{type(e).__name__}: {e}"
         finally:
-            status["running"] = False
+            with status_lock:
+                status["running"] = False
 
-    threading.Thread(target=runner, daemon=True).start()
+    try:
+        threading.Thread(target=runner, daemon=True).start()
+    except BaseException:
+        lease.close()
+        with status_lock:
+            status["running"] = False
+        raise
     return True
 
 
@@ -314,35 +336,19 @@ def plan_update(state: dict, today: date, automatic: bool) -> dict:
     return {"gap_arxiv": gap("arxiv_ok"), "gap_journals": gap("journals_ok"), "deep": deep}
 
 
-# Only one download at a time: the automatic task and the app are separate programs, and a deep pass can
-# take an hour the first time. A lock file older than this is left over from a crash and is ignored.
-LOCK_MAX_AGE = 3 * 3600
+def job_update(automatic: bool = False) -> bool:
+    """Synchronous entry point for scripts running a fetch directly."""
+    with scheduler.download_lock() as acquired:
+        if not acquired:
+            say("Another download is running. Skipped this fetch.")
+            return False
+        run_update_locked(automatic)
+        return True
 
 
-def _lock_file():
-    return db.DB_PATH.parent / "download.lock"
-
-
-def other_download_running() -> bool:
-    try:
-        return time.time() - _lock_file().stat().st_mtime < LOCK_MAX_AGE
-    except OSError:
-        return False
-
-
-def job_update(automatic: bool = False) -> None:
-    if other_download_running():
-        say("Another download is running (the automatic task, or a deep pass): nothing done, try again when it ends.")
-        return
-    _lock_file().parent.mkdir(exist_ok=True)
-    _lock_file().write_text(str(os.getpid()), encoding="utf-8")
-    try:
-        _job_update(automatic)
-    finally:
-        try:
-            _lock_file().unlink()
-        except OSError:
-            pass
+def run_update_locked(automatic: bool = False) -> None:
+    """The caller holds the lock for the entire job, including any completion records."""
+    _job_update(automatic)
     if not automatic:  # in the app: look for the missing abstracts on arXiv while you use it
         start_title_search(load_config())
         start_highlights(load_config())
@@ -359,7 +365,7 @@ def start_highlights(cfg: dict) -> bool:
 
 def start_title_search(cfg: dict) -> bool:
     """Search arXiv for the titles of the papers still without an abstract, in a background thread."""
-    if title_search["running"] or pipeline.title_search_running():
+    if title_search["running"]:
         return False
     title_search.update(running=True, message="Looking for missing abstracts on arXiv in the background…")
 
@@ -605,8 +611,12 @@ def setup():
             notes.append("icon added to the desktop")
         except Exception as e:
             notes.append(f"the desktop icon could not be made ({e})")
-    start_job(lambda: (job_seed(ids) if ids else None, job_update()))  # the first Fetch new, slow: it downloads the model
-    return jsonify(message="; ".join(notes), seeds=len(ids))
+    started = start_job(lambda: (job_seed(ids) if ids else None, run_update_locked()))
+    if not started:
+        notes.append(status["error"] or "Another download is running. Retry Fetch new when it finishes.")
+        if ids:
+            notes.append("Add the seeds in Settings when the download finishes.")
+    return jsonify(message="; ".join(notes), seeds=len(ids) if started else 0)
 
 
 @app.route("/api/phone/status")
@@ -972,7 +982,7 @@ def later():
 
 @app.route("/api/update", methods=["POST"])
 def update():
-    return jsonify(started=start_job(job_update))
+    return jsonify(started=start_job(run_update_locked))
 
 
 @app.route("/api/backfill", methods=["POST"])
@@ -986,7 +996,9 @@ def seed():
     ids = fetch.parse_ids(request.get_json().get("text", ""))
     if not ids:
         return jsonify(started=False, error="No arXiv ID recognized"), 400
-    return jsonify(started=start_job(lambda: job_seed(ids)), count=len(ids))
+    if not start_job(lambda: job_seed(ids)):
+        return jsonify(started=False, error=status["error"] or "Another download is running. Try again later."), 409
+    return jsonify(started=True, count=len(ids))
 
 
 @app.route("/api/journals/search", methods=["POST"])
@@ -1131,8 +1143,9 @@ def backups():
         data = request.get_json()
         if data.get("confirm") is not True:
             return jsonify(error="Confirm the restore first."), 400
-        with status_lock:
-            if status["running"] or other_download_running() or pipeline.title_search_running():
+        # Hold both locks for the entire restore, including the CSV exports.
+        with status_lock, scheduler.download_lock() as download, scheduler.abstracts_lock() as abstracts:
+            if status["running"] or not download or not abstracts:
                 return jsonify(error="Wait for the current download to finish, then try again."), 409
             result = local_backup.restore(data.get("name"))
             status.pop("backup_error", None)
@@ -1247,7 +1260,7 @@ def start_up(cfg: dict) -> bool:
         status["backup_error"] = f"Local backup failed ({type(e).__name__}). Check the data folder."
     start_highlights(cfg)  # the abstracts still without a key sentence (it waits for the download, if any)
     # first start: the welcome page starts the first download, with the settings you confirm there
-    return bool(cfg.get("fetch_on_start")) and not needs_setup(cfg) and start_job(job_update)
+    return bool(cfg.get("fetch_on_start")) and not needs_setup(cfg) and start_job(run_update_locked)
 
 
 def tray_text() -> str:
@@ -1284,7 +1297,7 @@ def tray_problem() -> "str | None":
 def show_tray() -> bool:
     """The radar icon next to the clock: click to open, right click for Fetch new now / Quit. Orange, red while
     tray_problem() finds something."""
-    return tray.start(f"http://127.0.0.1:{phone.PORT}", fetch_now=lambda: start_job(job_update),
+    return tray.start(f"http://127.0.0.1:{phone.PORT}", fetch_now=lambda: start_job(run_update_locked),
                       describe=tray_text, before_quit=feedback.FEEDBACK.flush, problem=tray_problem)
 
 

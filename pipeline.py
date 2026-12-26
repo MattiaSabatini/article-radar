@@ -1,5 +1,4 @@
 """Storing papers and computing the missing embeddings."""
-import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -9,6 +8,7 @@ import numpy as np
 import db as dbmod
 import embed
 import journals
+import scheduler
 from db import db
 
 DEFAULTS = {"source": "arxiv", "journal": None, "doi": None, "arxiv_id": None}
@@ -145,18 +145,6 @@ def complete_abstracts(progress=None, title_limit: int = 0) -> int:
 # --- the slow part, in the background: exact titles on arXiv ------------------------------------------------
 TITLE_RETRY_AFTER_DAYS = 2     # a paper is searched twice, the second time at least this long after it arrived
 TITLE_TRIES = 2
-LOCK_STALE = 15 * 60           # an abstracts.lock older than this was left by a crash
-
-
-def _titles_lock():
-    return dbmod.DB_PATH.parent / "abstracts.lock"
-
-
-def title_search_running() -> bool:
-    try:
-        return time.time() - _titles_lock().stat().st_mtime < LOCK_STALE
-    except OSError:
-        return False
 
 
 def search_titles(model_name: str, max_minutes=None, should_stop=lambda: False, on_wait=None, progress=None) -> dict:
@@ -165,24 +153,14 @@ def search_titles(model_name: str, max_minutes=None, should_stop=lambda: False, 
     the second time only once it has been here for TITLE_RETRY_AFTER_DAYS days (an abstract that appears
     later); then it is left alone and ranked by its title. Only one search runs at a time (abstracts.lock).
     Returns {"searched", "found", "stopped"}."""
-    import arxiv
-
-    import rank  # here, because rank imports this module
-
     out = {"searched": 0, "found": 0, "stopped": ""}
-    if title_search_running():
-        out["stopped"] = "another search is running"
-        return out
-    lock = _titles_lock()
-    lock.parent.mkdir(exist_ok=True)
-    lock.write_text(str(os.getpid()), encoding="utf-8")
+    with scheduler.abstracts_lock() as acquired:
+        if not acquired:
+            out["stopped"] = "another search is running"
+            return out
+        import arxiv
+        import rank  # here, because rank imports this module
 
-    def waiting(seconds):
-        lock.touch()  # a long wait is not a crash
-        if on_wait:
-            on_wait(seconds)
-
-    try:
         older = (datetime.now(timezone.utc) - timedelta(days=TITLE_RETRY_AFTER_DAYS)).isoformat()
         with db() as c:
             rows = c.execute(
@@ -204,8 +182,7 @@ def search_titles(model_name: str, max_minutes=None, should_stop=lambda: False, 
             if max_minutes is not None and time.time() - start >= max_minutes * 60:
                 out["stopped"] = "time is up"
                 break
-            lock.touch()
-            text = journals.title_lookup(client, r["title"], on_wait=waiting)
+            text = journals.title_lookup(client, r["title"], on_wait=on_wait)
             if text is None:
                 out["stopped"] = "arXiv kept refusing"
                 break  # not counted: the paper is tried again next time
@@ -223,11 +200,6 @@ def search_titles(model_name: str, max_minutes=None, should_stop=lambda: False, 
         if out["found"]:
             embed_missing(model_name)
         return out
-    finally:
-        try:
-            lock.unlink()
-        except OSError:
-            pass
 
 
 def embed_missing(model_name: str, progress=None, chunk: int = 64) -> int:

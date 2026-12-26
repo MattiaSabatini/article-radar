@@ -1,4 +1,6 @@
 """Access to the local SQLite database."""
+from __future__ import annotations
+
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
