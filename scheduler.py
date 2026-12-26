@@ -20,6 +20,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 import db
+import task_permissions
 
 TASK_NAME = "Article Radar daily fetch"
 OLD_TASK_NAME = "arXiv Radar daily fetch"  # the app's name until November 2026
@@ -130,11 +131,6 @@ def _run(args: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(args, capture_output=True, text=True)
 
 
-def _quote(text: str) -> str:
-    """For use inside a PowerShell single-quoted string."""
-    return text.replace("'", "''")
-
-
 def _interpreter() -> str:
     """pythonw.exe runs without a console window; fall back to python.exe."""
     exe = Path(sys.executable)
@@ -142,22 +138,18 @@ def _interpreter() -> str:
     return str(windowless if windowless.exists() else exe)
 
 
+def _command(trigger):
+    return task_permissions.script((TASK_NAME, OLD_TASK_NAME), HERE, _interpreter(), _launcher(), trigger)
+
+
 def install_script(at: str) -> str:
-    """The PowerShell that creates (or replaces) the daily task."""
-    t = parse_time(at)
-    if t is None:
-        raise ValueError(f"'{at}' is not a valid time (use HH:MM)")
-    return (
-        f"$a = New-ScheduledTaskAction -Execute '{_quote(_interpreter())}' "
-        f"-Argument '\"{_quote(str(HERE / 'fetch_now.py'))}\"' -WorkingDirectory '{_quote(str(HERE))}'; "
-        f"$t = New-ScheduledTaskTrigger -Daily -At '{t[0]:02d}:{t[1]:02d}'; "
-        # the cmdlet writes the time with its UTC offset ("synchronize across time zones"), so after a
-        # daylight-saving change the task ran an hour early or late: keep the plain local time instead
-        f"$t.StartBoundary = (Get-Date -Hour {t[0]} -Minute {t[1]} -Second 0).ToString('yyyy-MM-ddTHH:mm:ss'); "
-        # StartWhenAvailable: if the PC was off at that time, run as soon as it is on again
-        "$s = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries "
-        "-DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 3); "
-        f"Register-ScheduledTask -TaskName '{_quote(TASK_NAME)}' -Action $a -Trigger $t -Settings $s -Force | Out-Null"
+    parsed = parse_time(at)
+    if not parsed:
+        raise ValueError("Choose a daily time in HH:MM format.")
+    hour, minute = parsed
+    return _command(
+        f"$t = New-ScheduledTaskTrigger -Daily -At '{hour:02d}:{minute:02d}'; "
+        f"$t.StartBoundary = (Get-Date -Hour {hour} -Minute {minute} -Second 0).ToString('yyyy-MM-ddTHH:mm:ss')"
     )
 
 
@@ -175,20 +167,8 @@ def task_installed() -> bool | None:
 
 
 def _launcher() -> Path:
-    # schtasks limits the command to 261 characters and the project path is long, so the task
-    # points to a tiny launcher in a short path that runs the real command.
+    # Recognize existing tasks created by the original batch-file installer.
     return Path.home() / ".arxiv-radar" / "fetch_now.cmd"
-
-
-def _install_with_schtasks(at: str) -> subprocess.CompletedProcess:
-    """The classic way: works for a normal user where the PowerShell cmdlet is refused."""
-    t = parse_time(at)
-    launcher = _launcher()
-    launcher.parent.mkdir(exist_ok=True)
-    launcher.write_text(
-        f'@echo off\r\ncd /d "{HERE}"\r\n"{_interpreter()}" "{HERE / "fetch_now.py"}"\r\n', encoding="utf-8")
-    return _run(["schtasks", "/Create", "/TN", TASK_NAME, "/SC", "DAILY", "/ST", f"{t[0]:02d}:{t[1]:02d}",
-                 "/TR", f'"{launcher}"', "/F"])
 
 
 def _said(r: subprocess.CompletedProcess) -> str:
@@ -213,16 +193,12 @@ def install_task(at: str) -> str:
     script = install_script(at)  # also validates the time
     t = parse_time(at)
     when = f"every day at {t[0]:02d}:{t[1]:02d}, with the app closed"
-    r1 = _run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script])
-    if r1.returncode == 0:
-        return (f"Task installed: {when}. The PC must be on and you signed in; "
-                "if it was off, it runs as soon as it is on again.")
-    r2 = _install_with_schtasks(at)
-    if r2.returncode == 0:
-        return (f"Task installed with the classic method: {when}. The PC must be on and you signed in. "
-                "If it is off at that time, Windows may skip that day.")
-    _log_failure(f"PowerShell (exit {r1.returncode}): {_said(r1)}\nschtasks (exit {r2.returncode}): {_said(r2)}")
-    raise RuntimeError(f"PowerShell said: {_said(r1)[:400]}  |  schtasks said: {_said(r2)[:400]}")
+    try:
+        task_permissions.apply(script)
+    except (RuntimeError, OSError) as exc:
+        _log_failure(str(exc))
+        raise
+    return f"Automatic fetch scheduled {when}."
 
 
 def remove_task() -> str:
@@ -232,24 +208,8 @@ def remove_task() -> str:
             raise RuntimeError("cron is not installed on this computer")
         _write_crontab([line for line in lines if CRON_MARK not in line])
         return "Task removed."
-    r = _run(["schtasks", "/Delete", "/TN", TASK_NAME, "/F"])
-    if r.returncode != 0:
-        raise RuntimeError((r.stderr or r.stdout).strip() or "could not remove the task")
+    task_permissions.apply(_command(None))
     return "Task removed."
-
-
-def rename_old_task(at: str) -> bool:
-    """The task of the app's old name (arXiv Radar) becomes the new one, at the same time. True if it was there."""
-    if not WINDOWS:
-        return False  # the app was renamed before it ran on Linux
-    try:
-        if _run(["schtasks", "/Query", "/TN", OLD_TASK_NAME]).returncode != 0:
-            return False
-    except OSError:
-        return False
-    install_task(at)  # the new one first: if this fails, the old one keeps working
-    _run(["schtasks", "/Delete", "/TN", OLD_TASK_NAME, "/F"])
-    return True
 
 
 # ---- cron (Linux, macOS) ------------------------------------------------------------------

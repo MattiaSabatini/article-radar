@@ -109,7 +109,7 @@ When you close the browser window the app quits by itself (a download in progres
 ### Digest by Telegram or email
 On Windows, if the existing scheduled task launches up to an hour before the time saved
 in **Settings**, the windowless launcher waits until that time. Manual downloads remain
-available while it waits. Use **Install / update daily task** to change the Windows trigger.
+available while it waits. **Save settings** updates the time of an installed task.
 
 The digest is sent after the daily automatic fetch, once every N days. It shows the match score, source, date,
 linked title and authors. Papers you voted on, seeds, papers moved to Unvoted by hand and previously sent papers
@@ -296,9 +296,15 @@ journal has its own look-back, in the `days` column of `journals.csv`:
 
 The welcome page and Settings > *Install / update daily task* create a scheduled task that runs `fetch_now.py`.
 
-**Windows:** a task of the Task Scheduler. If Windows answers "Access is denied", right-click
-`install_daily_task.bat` and choose **Run as administrator** (`install_daily_task.bat 08:30` for another time);
-`remove_daily_task.bat` removes it. A failed install is logged in `data/task_install.log`.
+Once installed, change the time in **Settings** and click **Save settings**. Saving a time when
+there is no task just stores the preference. Use **Install / update daily task** to enable it.
+
+**Windows** uses Task Scheduler. During setup or when installing, changing or removing a task,
+Article Radar first tries with your usual permissions. If Windows needs approval, confirm the
+prompt on this PC. A phone or background job cannot open the prompt. Canceling a time change
+in Settings keeps the previous time. The app and scheduled downloads run as your usual user.
+The optional command-line tools are `install_daily_task.bat 08:30` and `remove_daily_task.bat`.
+Failed installations are logged in `data/task_install.log`.
 
 **Linux:** two lines in your crontab (`crontab -l` shows them, both ending with `# Article Radar daily fetch`): one
 every day at the chosen time, and one at the start of the computer that fetches only if today's run was missed

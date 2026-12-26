@@ -34,6 +34,7 @@ import pipeline
 import radar_server
 import rank
 import scheduler
+import task_permissions
 import shortcut
 import source_merge
 import tray
@@ -583,8 +584,7 @@ def desktop_icon():
 
 
 def rename_from_arxiv_radar() -> None:
-    """The app was called arXiv Radar until November 2026: its desktop icon, its start with Windows and its daily
-    task get the new name (each only if it was there; nothing happens on a new install)."""
+    """Rename existing shortcuts. Keep the original Windows task and update it in place."""
     old_startup = phone.STARTUP_FILE.with_name(phone.OLD_STARTUP_NAME)
     if old_startup.exists():
         phone.install_autostart()
@@ -596,11 +596,6 @@ def rename_from_arxiv_radar() -> None:
             old_icon.unlink(missing_ok=True)
     except Exception as e:
         print(f"Desktop icon not renamed: {e}", flush=True)
-    try:
-        if scheduler.rename_old_task(load_config()["auto_fetch_time"]):
-            print("Daily task renamed to Article Radar.", flush=True)
-    except Exception as e:
-        print(f"Daily task not renamed (the old one still works): {e}", flush=True)
 
 
 def needs_setup(cfg: dict) -> bool:
@@ -636,13 +631,15 @@ def _finish_setup(data, changes, ids, reservation):
     except (OSError, ValueError):
         return settings_error()
     notes = []
+    schedule_error = None
     if data.get("daily"):
         try:
             if scheduler.task_installed() is not None:  # None: no scheduler on this system
-                scheduler.install_task(cfg["auto_fetch_time"])
+                with task_permissions.interactive(direct_local_request()):
+                    scheduler.install_task(cfg["auto_fetch_time"])
                 notes.append(f"daily check at {cfg['auto_fetch_time']} installed")
         except Exception as e:
-            notes.append(f"the daily check could not be installed ({e}); try again in Settings")
+            schedule_error = f"Daily downloads were not scheduled. {e} Retry in Settings."
     if data.get("desktop"):
         try:
             shortcut.create()
@@ -656,7 +653,7 @@ def _finish_setup(data, changes, ids, reservation):
         run_update_locked()
 
     start_job(first_download, reservation=reservation)
-    return jsonify(started=True, message="; ".join(notes), seeds=len(ids))
+    return jsonify(started=True, message="; ".join(notes), schedule_error=schedule_error, seeds=len(ids))
 
 
 @app.route("/api/phone/status")
@@ -1112,18 +1109,44 @@ def schedule_status():
 
 @app.route("/api/schedule/task", methods=["POST"])
 def schedule_task():
-    """Install or remove the daily scheduled task (Windows Task Scheduler or cron) (only when you press the button)."""
-    action = request.get_json().get("action")
+    """Commit a time change only after the scheduler accepted it."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or data.get("action") not in ("install", "update", "remove"):
+        return jsonify(error="Unknown schedule action."), 400
+    action = data["action"]
     try:
-        if action == "install":
-            message = scheduler.install_task(load_config()["auto_fetch_time"])
-        elif action == "remove":
-            message = scheduler.remove_task()
-        else:
-            return jsonify(error="unknown action"), 400
-    except Exception as e:
-        return jsonify(error=f"{e}"), 500
-    return jsonify(message=message, task_installed=scheduler.task_installed())
+        with task_permissions.interactive(direct_local_request()):
+            previous = load_config(create=False)["auto_fetch_time"]
+            value = previous
+            if action == "remove":
+                message = scheduler.remove_task()
+                installed = False
+            else:
+                value = scheduler.parse_time(data.get("value", previous))
+                if value is None:
+                    return jsonify(error="Choose a time in HH:MM format."), 400
+                value = f"{value[0]:02d}:{value[1]:02d}"
+                if "previous" in data and str(data["previous"]) != str(previous) and value != previous:
+                    return jsonify(error="The schedule changed on another device. Reload before changing it again."), 409
+                installed = action == "install" or scheduler.task_installed()
+                if installed:
+                    message = scheduler.install_task(value)
+                else:
+                    message = "Schedule preference saved. Choose Install to enable automatic downloads."
+                if value != previous:
+                    try:
+                        with config_file.lock:
+                            cfg = load_config(create=False)
+                            save_config({**cfg, "auto_fetch_time": value})
+                    except (OSError, ValueError):
+                        if installed:
+                            return jsonify(error="The task changed but settings could not be saved. Check file permissions and retry."), 500
+                        return settings_error()
+            return jsonify(message=message, task_installed=installed, value=value)
+    except PermissionError as exc:
+        return jsonify(error=str(exc)), 403
+    except (OSError, RuntimeError, ValueError) as exc:
+        return jsonify(error=str(exc)), 500
 
 
 @app.route("/api/digest/test", methods=["POST"])

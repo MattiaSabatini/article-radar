@@ -7,6 +7,7 @@ const html = fs.readFileSync(path.join(__dirname, "../templates/index.html"), "u
 const section = (start, end) => html.slice(html.indexOf(start), html.indexOf(end, html.indexOf(start)));
 const script = [
   fs.readFileSync(path.join(__dirname, "../static/source-merge.js"), "utf8"),
+  fs.readFileSync(path.join(__dirname, "../static/schedule.js"), "utf8"),
   section('let view = "new";', "/* ---------- paper cards"),
   section("function showView(name)", "async function loadBackups()"),
   section("async function requestDownload(", '$("tgDetect").onclick'),
@@ -16,7 +17,7 @@ const copy = value => JSON.parse(JSON.stringify(value));
 let rows = [{name: "First", id: "S1", enabled: true, days: 7}];
 function element() {
   return {
-    value: "", style: {}, children: [], scrollIntoView() {},
+    value: "", style: {}, children: [], scrollIntoView() {}, reportValidity() { return !!this.value; },
     set innerHTML(value) { assert.equal(value, ""); this.children = []; },
     append(...items) { this.children.push(...items); },
     appendChild(child) { this.append(child); },
@@ -38,7 +39,13 @@ async function openPage() {
         const journals = copy(rows);
         if (page.offline) throw new Error("offline");
         if (page.pause) await page.pause;
-        return {json: () => ({config: {categories: []}, journals, journal_names: []})};
+        return {json: () => ({config: {categories: [], auto_fetch_time: "13:00"}, journals, journal_names: []})};
+      }
+      if (url === "/api/schedule/task") {
+        page.scheduleRequest = JSON.parse(options.body);
+        if (page.editDuringApproval) page.field("newDays").value = "17";
+        return {json: () => page.cancel ? {error: "Approval canceled"} :
+          {value: page.scheduleRequest.value, message: "Schedule updated"}};
       }
       const backfill = url === "/api/backfill";
       assert(backfill || url === "/api/config");
@@ -128,7 +135,7 @@ async function testDraftChanges() {
     assert.equal(field(id)[key], value);
     assert(!field("saveCfg").disabled);
     assert(await page.save(false));
-    assert.equal(notice.textContent, "Settings saved.");
+    assert.equal(notice.textContent, id === "autoTime" ? "Schedule updated" : "Settings saved.");
     assert.deepEqual(page.sent, copy(page.settingsDraft()));
   }
 
@@ -185,6 +192,29 @@ async function testReview() {
 }
 
 async function test() {
+  const editor = await openPage();
+  editor.field("autoTime").value = "";
+  assert.equal(await editor.save(false), false);
+  assert.equal(editor.sent, undefined);
+  editor.field("autoTime").value = "15:30";
+  editor.cancel = true;
+  assert.equal(await editor.save(false), false);
+  assert.equal(editor.field("taskResult").textContent, "Approval canceled");
+  assert.equal(editor.field("autoTime").value, "15:30");
+  assert(!("auto_fetch_time" in editor.sent));
+  editor.cancel = false;
+  editor.editDuringApproval = true;
+  assert(await editor.save(false));
+  assert.match(editor.field("saveNotice").textContent, /Save again/);
+  editor.editDuringApproval = false;
+  assert.deepEqual(editor.scheduleRequest, {action: "update", previous: "13:00", value: "15:30"});
+  editor.scheduleRequest = null;
+  assert(await editor.save(false));
+  assert.equal(editor.scheduleRequest, null);
+  await editor.field("taskInstall").onclick();
+  assert.equal(editor.scheduleRequest.action, "install");
+  await editor.field("taskRemove").onclick();
+  assert.equal(editor.scheduleRequest.action, "remove");
   await testOpenSettings();
   await testReview();
   await testDraftChanges();

@@ -65,7 +65,7 @@
   #banner { padding: 8px 12px; border-radius: 8px; margin-bottom: 12px;
             background: var(--card); border: 1px solid var(--line); display: none; }
   #banner.err { border-color: var(--bad); color: var(--bad); }
-  #downloadNotice, #saveNotice.err { color: var(--bad); }
+  #downloadNotice, #saveNotice.err, #taskResult.err { color: var(--bad); }
   #downloadNotice:empty, #saveNotice:empty { display: none; }
   #saveNotice { margin-top: 8px; }
   #voteNotice { position: fixed; z-index: 10; bottom: calc(16px + env(safe-area-inset-bottom, 0px));
@@ -357,15 +357,17 @@
       Runs <b>Fetch new</b> every day at the time you choose, <b>even when this app is closed</b>, using the
       Windows Task Scheduler (cron on Linux). The PC must be on; if it was off at that time, the fetch runs
       as soon as it is on again. When you open the app the new papers are already there.
-      Press <b>Install</b> again after changing the time.
+      Use <b>Install</b> to turn it on. <b>Save settings</b> updates an installed task when you change the time.
+      If Windows asks for approval, confirm on this PC.
     </label>
     <div class="row">
       <span class="meta">Every day at</span>
-      <input type="time" id="autoTime" value="08:00">
+      <input type="time" id="autoTime" value="08:00" required>
       <button class="act primary" id="taskInstall">Install / update daily task</button>
       <button class="act" id="taskRemove">Remove task</button>
     </div>
     <div class="meta" id="taskInfo" style="margin-top:4px"></div>
+    <div id="taskResult" role="status"></div>
     <div class="meta" id="autoLast"></div>
 
     <h3>Digest by email and Telegram</h3>
@@ -536,6 +538,7 @@
   </form>
 </dialog>
 <script src="/static/source-merge.js"></script>
+<script src="/static/schedule.js"></script>
 <script>
 let view = "new";
 // Each tab starts with best match first, except Read later, which starts with recent saves.
@@ -638,6 +641,9 @@ function summaryText(i) {
 }
 
 let infoSeq = 0;
+const schedule = scheduleEditor($("autoTime"), [$("saveCfg"), $("taskInstall"), $("taskRemove")],
+                                $("taskResult"), $("saveNotice"),
+                                () => JSON.stringify([settingsDraft(), cfg.journals]));
 async function loadInfo(reloadJournals = false) {
   const mine = ++infoSeq, baseline = savedJournals;
   let i;
@@ -680,7 +686,7 @@ async function loadInfo(reloadJournals = false) {
     $("hideBelow").value = c.hide_below_score;
     $("newDays").value = c.new_days;
     $("okey").value = c.openalex_api_key || "";
-    $("autoTime").value = c.auto_fetch_time; $("fetchOnStart").checked = !!c.fetch_on_start;
+    schedule.load(c.auto_fetch_time); $("fetchOnStart").checked = !!c.fetch_on_start;
     $("emailOn").checked = c.email_enabled !== false; $("telegramOn").checked = c.telegram_enabled !== false;
     $("digEnabled").checked = c.digest_enabled; $("digEvery").value = c.digest_every_days; $("digTop").value = c.digest_top_n; $("digMin").value = c.digest_min_score;
     $("emailTo").value = c.email_to;
@@ -1358,7 +1364,7 @@ $("sort").onchange = () => {
 // Keep refusals visible even if a progress poll refreshes the banner for another job.
 async function requestDownload(url, data) {
   const notice = $("downloadNotice");
-  notice.textContent = "";
+  notice.textContent = url === "/api/setup" && data.daily ? "If Windows asks, confirm automatic downloads on this PC." : "";
   try {
     const result = data.settings?.journals ? await saveSources(url, data, "journals") : await api(url, data);
     if (result.started) return result;
@@ -1402,7 +1408,7 @@ function settingsDraft() {
   return {
     categories: $("cats").value.split(","),
     openalex_api_key: $("okey").value, hide_below_score: $("hideBelow").value, new_days: $("newDays").value,
-    auto_fetch_time: $("autoTime").value, fetch_on_start: $("fetchOnStart").checked,
+    fetch_on_start: $("fetchOnStart").checked,
     digest_enabled: $("digEnabled").checked, digest_every_days: $("digEvery").value, digest_top_n: $("digTop").value, digest_min_score: $("digMin").value,
     email_enabled: $("emailOn").checked, telegram_enabled: $("telegramOn").checked,
     email_to: $("emailTo").value,
@@ -1414,8 +1420,10 @@ function settingsDraft() {
 async function save(quiet, backfillMonths = null) {
   if (!cfg) { showSaveNotice("Wait for settings to load before saving.", true); return false; }
   if ($("saveCfg").disabled) return false;
+  if (!quiet && schedule.dirty() && !schedule.valid()) return false;
   $("saveCfg").disabled = true;
   const settings = settingsDraft(), sent = JSON.stringify(settings);
+  const sentTime = $("autoTime").value;
   const sentJournals = JSON.stringify(cfg.journals);
   // An unchanged list may be older than edits from another tab or device.
   if (sentJournals !== savedJournals) {
@@ -1438,12 +1446,15 @@ async function save(quiet, backfillMonths = null) {
     cfg = backfill ? result.settings : result;
     setJournalList(cfg.journals);
   }
-  if (journalsChanged || sent !== JSON.stringify(settingsDraft())) {
+  if (journalsChanged || sentTime !== $("autoTime").value || sent !== JSON.stringify(settingsDraft())) {
     const prefix = backfill ? "Backfill started. " : "";
     showSaveNotice(prefix + "You made changes while saving. Press Save settings again to include them.", true);
     return false;
   }
-  showSaveNotice(quiet ? "" : "Settings saved.");
+  if (!quiet && schedule.dirty()) {
+    if (!await schedule.apply("update")) return false;
+    loadSchedule();
+  } else showSaveNotice(quiet ? "" : "Settings saved.");
   if (!quiet) load();
   return true;
 }
@@ -1475,11 +1486,9 @@ async function loadSchedule() {
     : s.task_installed ? "The daily task is installed." : "The daily task is not installed.";
 }
 async function taskAction(action) {
-  if (!await save(true)) return;  // the task uses the time currently in the box
-  const r = await api("/api/schedule/task", {action});
-  banner(r.error ? "Could not change the daily task. " + r.error : r.message, !!r.error);  // shown at the top, hard to miss
-  $("taskInfo").textContent = r.error ? "Error: " + r.error : r.message;
-  loadSchedule().then(() => { $("taskInfo").textContent = (r.error ? "Error: " + r.error : r.message); });
+  if (action === "install" && !schedule.valid()) return;
+  if (!await save(true)) return;
+  if (await schedule.apply(action)) loadSchedule();
 }
 $("taskInstall").onclick = () => taskAction("install");
 $("taskRemove").onclick = () => taskAction("remove");
@@ -1536,6 +1545,7 @@ $("setupStart").onclick = async () => {
     daily: $("setupDaily").checked, auto_fetch_time: $("setupTime").value,
     fetch_on_start: $("setupOnStart").checked, desktop: $("setupDesktop").checked});
   if (!r) { $("setupStart").disabled = false; return; }
+  $("downloadNotice").textContent = r.schedule_error || "";
   window.setupShown = false; $("setup").hidden = true; $("list").hidden = false;
   window.autoShown = false; cfg = null;  // Settings shows the values just chosen
   if (r.message) banner("Ready: " + r.message + ".", false);
