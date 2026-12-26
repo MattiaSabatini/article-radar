@@ -453,8 +453,10 @@ def job_import(unknown: dict) -> None:
 
 @app.before_request
 def sync_feedback_files():
-    """Before every API call, import any edits made by hand to the files."""
-    if not request.path.startswith("/api/") or request.path in ("/api/status", "/api/config", "/api/alive", "/api/backups"):
+    """Import manual edits before calls that use the feedback files."""
+    if not request.path.startswith("/api/") or request.path in (
+        "/api/status", "/api/config", "/api/alive", "/api/backups", "/api/similar"
+    ):
         return
     unknown = feedback.sync_all()
     if unknown and not start_job(lambda: job_import(unknown)):
@@ -671,6 +673,28 @@ def page_rows(c, page, *, with_votes=False):
     rows = c.execute(f"SELECT {fields} FROM papers p {joins} WHERE p.id IN ({marks})", page)
     by_id = {r["id"]: r for r in rows}
     return [by_id[pid] for pid in page]
+
+
+@app.route("/api/similar")
+def similar():
+    """Compare with the whole local archive, regardless of tab, filters and votes."""
+    pid = request.args.get("id")
+    if not pid:
+        return jsonify(error="A paper ID is required."), 400
+    with db.db() as c:
+        c.execute("BEGIN")
+        scores = rank.similar_papers(c, pid)
+        if scores is None:
+            if not c.execute("SELECT 1 FROM papers WHERE id=?", (pid,)).fetchone():
+                return jsonify(error="This paper is no longer in the archive."), 404
+            return jsonify(papers=[], message="This paper is not ready for comparison yet.")
+        fields = ("id", "title", "authors", "published", "journal", "url")
+        results = []
+        for row in page_rows(c, list(scores)):
+            paper = {key: row[key] for key in fields}
+            paper["similarity"] = scores[row["id"]]
+            results.append(paper)
+    return jsonify(papers=results)
 
 
 @app.route("/api/papers", methods=["GET", "POST"])

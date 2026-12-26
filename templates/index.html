@@ -98,9 +98,29 @@
               text-decoration-thickness: 2px; text-underline-offset: 3px; }
   .more { color: var(--accent); cursor: pointer; font-size: 13px; background: none;
           border: 0; padding: 0; }
-  .votes { display: flex; gap: 8px; margin-top: 10px; }
+  .votes { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
   .votes .up:hover, .votes .up.on { border-color: var(--good); color: var(--good); }
   .votes .down:hover, .votes .down.on { border-color: var(--bad); color: var(--bad); }
+  .votes .similar { margin-left: auto; color: var(--accent); }
+  .votes .similar:hover, #similar button:hover { border-color: var(--accent); }
+  body:has(#similar[open]) { overflow: hidden; }
+  #similar { width: min(720px, 94vw); max-height: 85vh; padding: 0; border: 1px solid var(--line);
+             border-radius: 12px; background: var(--card); color: var(--text); overflow-wrap: anywhere; }
+  #similar[open] { display: flex; flex-direction: column; }
+  #similar::backdrop { background: rgb(10 18 35 / 45%); }
+  #similar .heading { padding: 14px 18px; border-bottom: 1px solid var(--line); }
+  #similar h2 { font-size: 18px; margin: 0; }
+  #similarSource { margin: 6px 0; display: -webkit-box; -webkit-line-clamp: 3;
+                   -webkit-box-orient: vertical; overflow: hidden; }
+  #similarResults { overflow-y: auto; overscroll-behavior: contain; }
+  #similarResults > .meta { padding: 18px; }
+  #similarResults ol { list-style: none; margin: 0; padding: 0; }
+  #similarResults li + li { border-top: 1px solid var(--line); }
+  .related { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px;
+             padding: 12px 18px; text-decoration: none; color: inherit; }
+  a.related:hover, a.related:focus-visible { background: var(--tag); outline-offset: -3px; }
+  .related b { grid-row: span 2; color: var(--accent); font-variant-numeric: tabular-nums; }
+  .related .meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .empty { text-align: center; color: var(--muted); padding: 50px 0; }
   #more { display: none; margin: 8px auto 0; }
   /* on a phone: compact header (tabs in one scrollable line), big buttons for the thumb */
@@ -117,8 +137,8 @@
     main { padding: 10px 8px 60px; }
     .card { padding: 12px; gap: 10px; }
     .score { width: 34px; font-size: 15px; }
-    .votes { flex-wrap: wrap; }
     .votes button { flex: 1 1 auto; }
+    #similar .heading, .related { padding: 10px 12px; }
   }
 </style>
 </head>
@@ -414,6 +434,18 @@
   <button class="act" id="more">Show more</button>
 </main>
 
+<dialog id="similar" aria-labelledby="similarTitle" aria-describedby="similarSource">
+  <div class="heading">
+    <div class="panelhead">
+      <h2 id="similarTitle">Similar papers</h2>
+      <form method="dialog"><button class="act" autofocus>Close</button></form>
+    </div>
+    <div id="similarSource"></div>
+    <div class="meta">Entire archive · Cosine similarity (1 = closest)</div>
+  </div>
+  <div id="similarResults" aria-live="polite"></div>
+</dialog>
+
 <script>
 let view = "new";
 let polling = null;
@@ -568,6 +600,38 @@ function fillAbstract(box, p, open) {
   box.append(a.slice(from, hl[0]), el("mark", "", a.slice(hl[0], hl[1])), a.slice(hl[1]));
 }
 
+// A single dialog preserves the current list, filters and scroll position.
+let similarSeq = 0;
+async function showSimilar(p) {
+  const mine = ++similarSeq, dialog = $("similar"), results = $("similarResults");
+  $("similarSource").textContent = p.title;
+  const message = (text) => results.replaceChildren(el("div", "meta", text));
+  message("Searching your archive…");
+  dialog.showModal();
+  try {
+    const data = await api("/api/similar?id=" + encodeURIComponent(p.id));
+    if (mine !== similarSeq || !dialog.open) return;
+    if (data.error || data.message) return message(data.error || data.message);
+    if (!data.papers.length) return message("No other papers are ready for comparison yet.");
+    const list = el("ol");
+    for (const paper of data.papers) {
+      const item = el("li");
+      const link = el(paper.url ? "a" : "div", "related");
+      if (paper.url) {
+        link.href = paper.url; link.target = "_blank"; link.rel = "noopener";
+      }
+      const info = [paper.journal, paper.published?.slice(0, 10), paper.authors].filter(Boolean).join(" · ");
+      link.append(el("b", "", paper.similarity.toFixed(3)), el("span", "title", paper.title),
+                  el("span", "meta", info));
+      item.append(link);
+      list.append(item);
+    }
+    results.replaceChildren(list);
+  } catch {
+    if (mine === similarSeq && dialog.open) message("Could not load similar papers. Close and try again.");
+  }
+}
+
 function card(p) {
   const c = el("div", "card");
   if (view === "disliked") c.dataset.id = p.id;
@@ -648,6 +712,10 @@ function card(p) {
     votes.append(flip, back);
   }
 
+  const similar = el("button", "similar", "🔍 Similar papers");
+  similar.setAttribute("aria-haspopup", "dialog");
+  similar.onclick = () => showSimilar(p);
+  votes.append(similar);
   body.append(votes);
   c.append(score, body);
   return c;

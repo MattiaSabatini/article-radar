@@ -6,7 +6,7 @@ similarity to the positives, so the classifier only takes over from CLASSIFIER_F
 on, and the negatives are ignored before that (subtracting them made the ranking worse).
 """
 import threading
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 import numpy as np
 from sklearn.linear_model import LogisticRegression
@@ -17,6 +17,7 @@ from pipeline import load_embeddings
 MIN_PER_CLASS = 5        # at least this many positives and negatives for the classifier
 CLASSIFIER_FROM = 120    # labelled examples (positives + negatives, seeds included) before it takes over
 C = 10.0                 # classifier regularisation: less regularised than the default 1.0 ranked better
+SIMILAR_LIMIT = 10
 
 
 def _mode(positives: int, negatives: int) -> str:
@@ -59,8 +60,50 @@ class _Ranking(NamedTuple):
     similarities: dict[str, float]
 
 
+class _Vectors(NamedTuple):
+    revision: bytes
+    ids: list[str]
+    index: dict[str, int]
+    matrix: np.ndarray
+    norms: np.ndarray
+
+
 _cache = None
 _lock = threading.Lock()
+_vectors = None
+_vectors_lock = threading.Lock()
+
+
+def _archive_vectors(c, revision: bytes) -> _Vectors:
+    """Share one matrix between ranking and paper search, using the caller's SQLite snapshot."""
+    global _vectors
+    with _vectors_lock:
+        if _vectors is None or _vectors.revision != revision:
+            _vectors = None  # release the previous matrix before loading its replacement
+            ids, X = load_embeddings(c)
+            # Compute row lengths once without allocating another full matrix.
+            norms = np.sqrt(np.einsum("ij,ij->i", X, X))
+            _vectors = _Vectors(revision, ids, {pid: i for i, pid in enumerate(ids)}, X, norms)
+        return _vectors
+
+
+def similar_papers(c, paper_id: str) -> Optional[dict[str, float]]:
+    """Up to ten other papers by cosine similarity, independent of votes and profile scores."""
+    vectors = _archive_vectors(c, ranking_revision(c))
+    i = vectors.index.get(paper_id)
+    if i is None or not np.isfinite(vectors.norms[i]) or vectors.norms[i] == 0:
+        return None
+    X = vectors.matrix
+    with np.errstate(invalid="ignore", divide="ignore"):
+        cosines = (X @ X[i]) / (vectors.norms * vectors.norms[i])
+    cosines[i] = -np.inf
+    candidates = np.flatnonzero(np.isfinite(cosines))
+    if len(candidates) > SIMILAR_LIMIT:
+        # Sort only the closest group. Include ties at the cutoff to preserve archive order.
+        cutoff = np.partition(cosines[candidates], -SIMILAR_LIMIT)[-SIMILAR_LIMIT]
+        candidates = candidates[cosines[candidates] >= cutoff]
+    top = candidates[np.argsort(-cosines[candidates], kind="stable")[:SIMILAR_LIMIT]]
+    return {vectors.ids[j]: float(value) for j, value in zip(top, np.clip(cosines[top], -1, 1))}
 
 
 def current_mode(c) -> str:
@@ -100,22 +143,22 @@ def _ranking() -> _Ranking:
             revision = ranking_revision(c)
             if _cache is not None and _cache.revision == revision:
                 return _cache
-            ids, X = load_embeddings(c)
+            vectors = _archive_vectors(c, revision)
             votes = {r["paper_id"]: r["label"] for r in c.execute("SELECT paper_id, label FROM votes")}
             seeds = {r["paper_id"] for r in c.execute("SELECT paper_id FROM seeds")}
         # Release SQLite before fitting. A concurrent change will have a different revision.
-        _cache = _compute(revision, ids, X, votes, seeds)
+        _cache = _compute(vectors, votes, seeds)
         return _cache
 
 
-def _compute(revision, ids, X, votes, seeds) -> _Ranking:
+def _compute(vectors, votes, seeds) -> _Ranking:
+    revision, ids, index, X, _ = vectors
     if not ids:
         return _Ranking(revision, {}, "empty", {})
     # seeds are positives, unless you later discarded them with a thumbs-down
     neg_ids = {p for p, l in votes.items() if l == -1}
     pos_ids = (seeds | {p for p, l in votes.items() if l == 1}) - neg_ids
 
-    index = {pid: i for i, pid in enumerate(ids)}
     pos = [index[p] for p in pos_ids if p in index]
     neg = [index[p] for p in neg_ids if p in index]
 

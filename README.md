@@ -44,6 +44,11 @@ Next time, open the app from the desktop icon (on Linux also from the applicatio
   have not voted on yet; they wait there until you do. **⏭ Move to Unvoted** sends a paper there without a vote
   ("not now"): it does not change the ranking, and the digest leaves it out.
 - **Liked**, **Discarded**, **Seeds**: what you voted and the papers you started from. **Archive**: everything stored.
+- **🔍 Similar papers** finds up to ten other papers across the entire local archive, including older papers,
+  seeds and papers you discarded. The number beside each result is its cosine similarity to the paper you
+  opened. Closer to 1 means more similar. This uses the same vectors already loaded for ranking. It works
+  offline and leaves your votes and personal match scores unchanged. Open a title in a new tab or press
+  **Close** to return to your place in the list.
 - **Discarded** loads 200 papers at a time. Press **Show more** to see the next 200. Search, filters and sorting
   cover the entire list, and the count shows all matching papers. Changing a vote can reorder the remaining papers.
 - **Fetch new** downloads the latest papers at once; a progress bar shows how far it is.
