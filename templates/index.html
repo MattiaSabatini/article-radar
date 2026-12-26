@@ -1335,13 +1335,15 @@ $("restoreBackup").onclick = async () => {
   if (!list.value || !confirm("Restore " + list.selectedOptions[0].text +
       "? This replaces votes, seeds, journals, deferred papers and digest history. " +
       "Backups that include Read later also replace your saved list. " +
-    "Unsaved settings will be lost. Missing papers will show only their titles until downloaded.")) return;
+      "Unsaved settings will be lost. A recovery copy counts toward the three backups kept. " +
+      "Missing papers will show only their titles until downloaded.")) return;
   $("restoreBackup").disabled = true;
   info.textContent = "Restoring…";
   try {
     const r = await api("/api/backups", {name: list.value, confirm: true});
     if (r.error) { info.textContent = r.error; return; }
     alert("Restored " + r.votes + " votes and " + r.seeds + " seeds." +
+      (r.recovery ? "\nYour previous profile was saved as " + r.recovery + "." : "") +
       (r.missing ? " Use Fetch new or Backfill to recover details for " + r.missing + " papers where available." : ""));
     location.reload();
   } catch { info.textContent = "Could not confirm the restore. Reload to check your profile."; }

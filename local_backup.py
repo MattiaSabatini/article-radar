@@ -221,7 +221,10 @@ def restore(name: str) -> dict:
         before = _snapshot(c)
         missing = _restore_rows(c, data)
         recovery = None
-        if before != data and any(before[k] for k in HISTORY):
+        # A journal list can be the only customized part of a new profile.
+        changed_files = any(before[k] is not None and before[k] != data[k]
+                            for k in ("journals", "last_sent"))
+        if before != data and (any(before[k] for k in HISTORY) or changed_files):
             recovery = _write(before, datetime.now(timezone.utc))
         changes = {
             "journals.csv": data["journals"].encode("utf-8-sig") if data["journals"] is not None else None,
@@ -245,4 +248,5 @@ def restore(name: str) -> dict:
             raise
         if recovery:
             _rotate()
-        return {"votes": len(data["votes"]), "seeds": len(data["seeds"]), "missing": missing}
+        return {"votes": len(data["votes"]), "seeds": len(data["seeds"]), "missing": missing,
+                "recovery": recovery.name if recovery else None}

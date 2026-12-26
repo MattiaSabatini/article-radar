@@ -150,6 +150,19 @@ class LocalBackupTests(unittest.TestCase):
             row = c.execute("SELECT id,abstract,label FROM papers JOIN votes ON votes.paper_id=id").fetchone()
             self.assertEqual(tuple(row), ("doi:10.1/test", "Full abstract", 1))
 
+    def test_restore_protects_journal_edits_without_reading_history(self):
+        path = backup.weekly(self.start)
+        db.DB_PATH = self.root / "no-history.db"
+        db.init()
+        (self.root / "digest_state.json").unlink()
+        self.journals.write_text("enabled,name,id,days\n1,New journal,S200,7\n", encoding="utf-8")
+        previous = self.profile()
+        result = backup.restore(path.name)
+        self.assertIn("Test,S100", self.profile()["journals"])
+        self.assertEqual(backup._read(backup.directory() / result["recovery"]), previous)
+        backup.restore(result["recovery"])
+        self.assertEqual(self.profile(), previous)
+
     def test_restore_over_existing_keeps_cached_papers_and_recovery_point(self):
         original = self.profile()
         path = backup.weekly(self.start)
