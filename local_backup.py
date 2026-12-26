@@ -13,6 +13,15 @@ import config_file
 import db
 import feedback
 
+# Keep the ZIP and JSON layout readable by previous releases. Minimal Python builds
+# without the optional bz2 module can still create standard Deflate backups.
+try:
+    import bz2
+except ImportError:
+    COMPRESSION = zipfile.ZIP_DEFLATED
+else:
+    COMPRESSION = zipfile.ZIP_BZIP2
+
 KEEP = 3
 PERIOD = timedelta(days=7)
 HISTORY = ("votes", "seeds", "sent", "later", "bookmarks")
@@ -108,7 +117,7 @@ def _write(data: dict, now: datetime) -> Path:
     with tempfile.NamedTemporaryFile(dir=folder, delete=False, suffix=".tmp") as f:
         tmp = Path(f.name)
     try:
-        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+        with zipfile.ZipFile(tmp, "w", compression=COMPRESSION, compresslevel=9) as archive:
             archive.writestr("profile.json", json.dumps(data, ensure_ascii=False, separators=(",", ":")))
         if _read(tmp) != data:
             raise ValueError("Backup verification failed.")
@@ -219,13 +228,7 @@ def restore(name: str) -> dict:
             "digest_state.json": json.dumps({"last_sent": data["last_sent"]}).encode() if data["last_sent"] else None,
         }
         previous = {}
-        markers = []
         try:
-            # A locked CSV must never win over the restored database on the next launch.
-            for store in feedback.STORES:
-                if not store.pending_file.exists():
-                    store.pending_file.touch()
-                    markers.append(store.pending_file)
             for filename, content in changes.items():
                 target = db.DB_PATH.parent / filename
                 old = target.read_bytes() if target.exists() else None
@@ -237,14 +240,9 @@ def restore(name: str) -> dict:
         except Exception:
             for target, old in previous.items():
                 _replace(target, old)
-            for marker in markers:
-                marker.unlink(missing_ok=True)
             if recovery:
                 recovery.unlink(missing_ok=True)
             raise
-        for store in feedback.STORES:
-            store.flush()
         if recovery:
             _rotate()
-        return {"votes": len(data["votes"]), "seeds": len(data["seeds"]), "missing": missing,
-                "pending": any(s.pending_file.exists() for s in feedback.STORES)}
+        return {"votes": len(data["votes"]), "seeds": len(data["seeds"]), "missing": missing}

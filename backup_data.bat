@@ -1,11 +1,13 @@
 @echo off
-rem Copies your seeds, votes and journal list from data\ into databackup\ (these are the files
-rem you would need to get back to where you were). Keep that folder somewhere safe and private.
+rem Manual CSV export only. See Settings for verified weekly ZIP backups and restore.
 cd /d "%~dp0"
-if not exist databackup mkdir databackup
-for %%f in (seeds.csv feedback.csv journals.csv) do (
-  if exist "data\%%f" copy /y "data\%%f" "databackup\%%f" >nul && echo saved %%f
+set "PY=C:\arxiv-radar-venv\Scripts\python.exe"
+if not exist "%PY%" set "PY=python"
+"%PY%" csv_export.py
+if errorlevel 1 (
+  echo CSV export failed. Check the messages above.
+  pause
+  exit /b 1
 )
-echo.
-echo Done. Copy the databackup folder to a cloud drive or a USB stick (see databackup\README.md).
+echo CSV files exported to databackup\ on this computer.
 pause

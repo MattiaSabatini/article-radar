@@ -1,4 +1,4 @@
-"""Use the stored journal paper for its arXiv seed in the UI and CSV imports."""
+"""Use the stored journal paper for its arXiv seed in the UI and CSV exports."""
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,7 +8,6 @@ import numpy as np
 
 import app
 import db
-import feedback
 import fetch
 import pipeline
 import rank
@@ -23,9 +22,6 @@ class SeedAliasTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.stub(db, "DB_PATH", Path(tmp.name) / "papers.db")
         db.init()
-        self.stub(feedback, "SEEDS", feedback.Store("seeds.csv", "seeds"))
-        self.stub(feedback, "FEEDBACK", feedback.Store("feedback.csv", "feedback"))
-        self.stub(feedback, "STORES", (feedback.SEEDS, feedback.FEEDBACK))
         self.stub(app, "load_config", lambda: dict(app.DEFAULT_CONFIG, setup_done=True))
         self.stub(app, "status", {})
         self.download = self.stub(fetch, "by_ids")
@@ -51,15 +47,16 @@ class SeedAliasTests(unittest.TestCase):
         with db.db() as c:
             return {r[0] for r in c.execute("SELECT paper_id FROM seeds")}
 
-    def test_title_match_uses_existing_vector_and_seed_survives_csv_reload(self):
+    def test_title_match_uses_existing_vector_and_exports_stored_id(self):
         self.archive()
         self.assertEqual(rank.score_all()[1], "no seeds")
         self.download.return_value = [dict(self.preprint, title=self.preprint["title"].upper() + "!")]
         app.job_seed([self.aid])
         self.assertEqual(self.seeds(), {self.doi})
         self.assertEqual(rank.score_all()[1], "similarity")
-        self.assertEqual(feedback.SEEDS._read(), {self.doi: 1})
-        self.assertEqual(feedback.Store("seeds.csv", "seeds").sync(), {})
+        export = app.app.test_client().post("/api/export-csv", data={"file": "seeds.csv"})
+        self.assertIn(self.doi + ",", export.data.decode("utf-8-sig"))
+        self.assertFalse((db.DB_PATH.parent / "seeds.csv").exists())
         papers = app.app.test_client().get("/api/papers?view=seeds").get_json()
         self.assertEqual([p["id"] for p in papers["papers"]], [self.doi])
         self.assertEqual(app.app.test_client().get("/api/papers?view=archive").get_json()["total"], 1)
@@ -85,21 +82,23 @@ class SeedAliasTests(unittest.TestCase):
             self.assertEqual(c.execute("SELECT label FROM votes JOIN bookmarks USING(paper_id) "
                                        "WHERE paper_id=?", (self.doi,)).fetchone()[0], 1)
 
-    def test_csv_import_by_title_then_by_known_arxiv_link(self):
-        self.archive()
-        feedback.SEEDS.file.write_text("id,title\n" + self.preprint["url"] + ",Example\n")
-        unknown = feedback.sync_all()
-        self.assertEqual(unknown, {"seeds": {self.aid: 1}})
-        self.download.return_value = [self.preprint]
-        app.job_import(unknown)
+    def test_remove_stored_seed_keeps_paper_vote_and_bookmark(self):
+        self.archive(arxiv_id=self.aid)
+        app.job_seed([self.aid])
         self.assertEqual(self.seeds(), {self.doi})
-        self.assertEqual(feedback.SEEDS._read(), {self.doi: 1})
+        pipeline.set_votes([self.doi], -1)
         with db.db() as c:
-            c.execute("DELETE FROM seeds")
-        feedback.SEEDS.file.write_text("id,title\n" + self.aid + ",Example\n" + self.doi + ",Same\n")
-        self.assertEqual(feedback.Store("seeds.csv", "seeds").sync(), {})
-        self.assertEqual(self.seeds(), {self.doi})
-        self.encode.assert_not_called()
+            c.execute("INSERT INTO bookmarks VALUES(?)", (self.doi,))
+        client = app.app.test_client()
+        self.assertEqual(client.post("/api/seed/remove", json={}).status_code, 400)
+        self.assertTrue(client.post("/api/seed/remove", json={"id": self.doi}).get_json()["ok"])
+        self.assertEqual(self.seeds(), set())
+        with db.db() as c:
+            row = c.execute("SELECT id, label FROM papers JOIN votes ON votes.paper_id=id "
+                            "JOIN bookmarks ON bookmarks.paper_id=id").fetchone()
+            self.assertEqual(tuple(row), (self.doi, -1))
+        self.download.assert_not_called()
+        self.assertFalse(list(db.DB_PATH.parent.glob("*.csv")))
 
     def test_partial_download_keeps_cached_and_received_papers_only(self):
         self.archive(arxiv_id=self.aid)

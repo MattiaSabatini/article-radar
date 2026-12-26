@@ -53,6 +53,7 @@ Next time, open the app from the desktop icon (on Linux also from the applicatio
   reuses its local vector when the ID is linked. For a new preprint, an unambiguous matching title can
   also link the two versions unless their arXiv IDs conflict. The Seeds tab and CSV export use the stored
   paper's ID, which can start with `doi:` or `oa:`. Adding the same seed again leaves one entry.
+  Use **Remove seed** in **Seeds** to keep the paper, its vote and bookmark without using it as a seed.
 - **Read later** saves a paper in a separate tab and keeps it in its original list. You can also use the
   bookmark icon in **Similar papers**. Select **Saved** or **Remove** to undo a save. Saving and removing
   leave votes, ranking and digest eligibility unchanged. Voting keeps the bookmark. In **Read later**,
@@ -170,11 +171,15 @@ Everything lives in `data/` (not in the repository):
 | File | What it is |
 |---|---|
 | `papers.db` | all papers, embeddings, votes, seeds and Read later bookmarks (paper IDs only) |
-| `seeds.csv`, `feedback.csv` | your seeds and your votes, editable by hand (switch tab or reload the page to import edits) |
 | `journals.csv` | the journals to follow (`enabled`, `name`, `id`, `days`), editable by hand |
 | `abstract_sentences.csv`, `highlighter.pkl` | the Scholar Inbox sentence data and the classifier for the key sentence |
 | `auto_fetch.log` | one line per automatic fetch (and digest) |
 | `backups/radar-*.zip` | up to three compressed local copies of your reading profile |
+
+**CSV export.** On this PC, choose a list under **Settings → Export CSV** and download a copy of your votes,
+seeds, Read later list or journals. Votes and seeds are saved directly in SQLite. Older copies of
+`data/feedback.csv` and `data/seeds.csv` stay untouched. Editing or deleting those files no longer changes
+the database. The journals list still uses `journals.csv` as its settings file.
 
 **Local backups.** Article Radar checks for a backup at startup, every hour while running and before a scheduled
 fetch. The hourly check works even with automatic downloads disabled. Once you have a reading history, the app
@@ -191,8 +196,11 @@ profile counts towards the three most recent backups. If you have lost the datab
 show their saved titles. Fetch new and Backfill can recover details from the sources where available.
 Abstracts, embeddings, credentials and application settings are excluded.
 
-The older Windows script `backup_data.bat` still copies the three editable CSV files to `databackup/`.
-Those files alone omit bookmarks, vote dates and digest history.
+New backups use BZIP2 compression inside the ZIP when Python supports it. Restore the ZIP directly in
+Article Radar. Some desktop archive tools cannot unpack this compression method. Earlier ZIPs still work.
+
+Running `backup_data.bat` on Windows or `python csv_export.py` on Linux exports fresh CSVs to
+`databackup/` on request. For recovery, use the weekly ZIP, which includes dates and digest history.
 
 **Saving settings.** Article Radar checks the form before saving. It writes and syncs each new file
 beside its destination and prepares a rollback copy of the previous journal list before replacing

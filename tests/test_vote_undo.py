@@ -1,4 +1,6 @@
-"""Undo the latest vote, including its original ordering and delayed CSV export."""
+"""Undo the latest vote, including its original ordering and on-demand CSV export."""
+import csv
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,13 +25,9 @@ class VoteUndoTests(unittest.TestCase):
         path.start()
         self.addCleanup(path.stop)
         db.init()
-        self.store = feedback.Store("feedback.csv", "feedback")
-        for stub in (patch.object(feedback, "FEEDBACK", self.store),
-                     patch.object(feedback, "STORES", (self.store,)),
-                     patch.object(feedback, "_last_vote", None)):
-            stub.start()
-            self.addCleanup(stub.stop)
-        self.addCleanup(self.store.flush)
+        vote = patch.object(feedback, "_last_vote", None)
+        vote.start()
+        self.addCleanup(vote.stop)
         self.client = app.app.test_client()
         with db.db() as c:
             c.executemany("INSERT INTO papers(id,title,embedding) VALUES(?,?,?)",
@@ -50,17 +48,21 @@ class VoteUndoTests(unittest.TestCase):
         with db.db() as c:
             return [tuple(row) for row in c.execute("SELECT rowid,paper_id,label,ts FROM votes ORDER BY rowid")]
 
+    def exported(self):
+        response = self.client.post("/api/export-csv", data={"file": "feedback.csv"})
+        self.assertEqual(response.status_code, 200)
+        reader = csv.DictReader(io.StringIO(response.data.decode("utf-8-sig")))
+        return {r["id"]: int(r["label"]) for r in reader}
+
     def test_new_vote_undo_restores_ranking_and_csv_after_export(self):
         original = rank.score_all()
         change = self.vote(1)
         self.assertEqual(change["previous"], 0)
         self.assertEqual(change["undo_ms"], 5000)
         self.assertEqual(rank.score_all()[1], "similarity")
-        self.store.flush()
-        self.assertEqual(self.store._read(), {self.pid: 1})
+        self.assertEqual(self.exported(), {self.pid: 1})
         self.undo(change)
-        self.store.flush()
-        self.assertEqual(self.store._read(), {})
+        self.assertEqual(self.exported(), {})
         self.assertEqual(self.votes(), [])
         self.assertEqual(rank.score_all(), original)
         self.undo(change, 409)
@@ -78,16 +80,14 @@ class VoteUndoTests(unittest.TestCase):
             self.assertNotEqual(self.votes(), before)
             self.undo(change)
             self.assertEqual(self.votes(), before)
-        self.store.flush()
-        self.assertEqual(self.store._read()[self.pid], -1)
+        self.assertEqual(self.exported()[self.pid], -1)
 
     def test_only_latest_vote_can_be_undone(self):
         first = self.vote(1)
         second = self.vote(-1, "2601.01234")
         self.undo(first, 409)
         self.undo(second)
-        self.store.flush()
-        self.assertEqual(self.store._read(), {self.pid: 1})
+        self.assertEqual(self.exported(), {self.pid: 1})
         self.assertEqual(len(self.votes()), 1)
 
     def test_timeout_and_another_writer_cannot_undo_newer_feedback(self):

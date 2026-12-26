@@ -10,7 +10,6 @@ from unittest.mock import patch
 
 import app
 import db
-import feedback
 import fetch_now
 import pipeline
 import scheduler
@@ -27,8 +26,6 @@ class DownloadJobTests(unittest.TestCase):
         stack.enter_context(patch.object(sys, "argv", ["fetch_now.py"]))
         stack.enter_context(patch("socket.socket.connect", side_effect=AssertionError("unexpected network")))
         stack.enter_context(patch("builtins.print"))
-        self.sync = stack.enter_context(patch.object(feedback, "sync_all", return_value={}))
-        self.reset = stack.enter_context(patch.object(feedback, "reset"))
         self.update = stack.enter_context(patch.object(app, "_job_update"))
         self.backup = stack.enter_context(patch.object(app.local_backup, "weekly", return_value=None))
         self.send = stack.enter_context(patch.object(fetch_now.digest, "maybe_send", return_value=None))
@@ -72,7 +69,7 @@ class DownloadJobTests(unittest.TestCase):
         with scheduler.download_lock() as acquired:
             self.assertTrue(acquired)
 
-    def test_busy_slot_rejects_all_manual_download_paths_and_retries_import(self):
+    def test_busy_slot_rejects_all_manual_download_paths(self):
         with scheduler.download_lock() as acquired:
             self.assertTrue(acquired)
             self.assertFalse(app.job_update(automatic=True))
@@ -82,10 +79,6 @@ class DownloadJobTests(unittest.TestCase):
                 self.assertFalse(result["started"])
                 if url == "seed":
                     self.assertIn("error", result)
-            self.sync.return_value = {"seeds": {"2601.01234": 1}}
-            with app.app.test_request_context("/api/papers"):
-                app.sync_feedback_files()
-            self.reset.assert_called_once()
         self.update.assert_not_called()
         self.assertFalse(app.status["running"])
         self.assertIn("Another download", app.status["message"])

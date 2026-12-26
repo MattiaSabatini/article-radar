@@ -9,7 +9,6 @@ import numpy as np
 
 import app
 import db
-import feedback
 import pipeline
 
 
@@ -19,7 +18,6 @@ class VersionLinksTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         for stub in (patch.object(db, "DB_PATH", Path(tmp.name) / "papers.db"),
                      patch.object(app, "load_config", return_value=dict(app.DEFAULT_CONFIG, hide_below_score=0)),
-                     patch.object(feedback, "sync_all", return_value={}),
                      patch("socket.socket.connect", side_effect=AssertionError("unexpected network request"))):
             stub.start()
             self.addCleanup(stub.stop)

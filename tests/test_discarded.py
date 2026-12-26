@@ -18,8 +18,7 @@ class DiscardedTests(unittest.TestCase):
         for stub in (
             patch.object(db, "DB_PATH", Path(tmp.name) / "papers.db"),
             patch.object(app, "load_config", return_value=dict(app.DEFAULT_CONFIG)),
-            patch.object(feedback, "sync_all", return_value={}),
-            patch.object(feedback.FEEDBACK, "export_soon"),
+            patch.object(feedback, "_last_vote", None),
             patch.object(rank, "score_all", return_value=(self.scores, "classifier")),
         ):
             stub.start()

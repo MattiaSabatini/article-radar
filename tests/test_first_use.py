@@ -21,8 +21,7 @@ class FirstUseTests(unittest.TestCase):
         self.cfg = dict(app.DEFAULT_CONFIG, setup_done=True)
         for stub in (patch.object(db, "DB_PATH", Path(tmp.name) / "papers.db"),
                      patch.object(app, "load_config", return_value=self.cfg),
-                     patch.object(feedback, "sync_all", return_value={}),
-                     patch.object(feedback.FEEDBACK, "export_soon")):
+                     patch.object(feedback, "_last_vote", None)):
             stub.start()
             self.addCleanup(stub.stop)
         db.init()

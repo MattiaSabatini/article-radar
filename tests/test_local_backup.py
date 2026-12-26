@@ -20,9 +20,6 @@ class LocalBackupTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.replace(db, "DB_PATH", self.root / "papers.db")
-        self.replace(feedback, "SEEDS", feedback.Store("seeds.csv", "seeds"))
-        self.replace(feedback, "FEEDBACK", feedback.Store("feedback.csv", "feedback"))
-        self.replace(feedback, "STORES", (feedback.SEEDS, feedback.FEEDBACK))
         offline = patch("socket.socket.connect", side_effect=AssertionError("network access"))
         offline.start()
         self.addCleanup(offline.stop)
@@ -117,6 +114,7 @@ class LocalBackupTests(unittest.TestCase):
         other.write_bytes(b"untouched")
         with zipfile.ZipFile(first) as z:
             self.assertEqual(z.namelist(), ["profile.json"])
+            self.assertEqual(z.getinfo("profile.json").compress_type, backup.COMPRESSION)
             data = z.read("profile.json")
             self.assertNotIn(b"PRIVATE ABSTRACT", data)
             self.assertNotIn(b"embedding", data)
@@ -143,8 +141,8 @@ class LocalBackupTests(unittest.TestCase):
         result = backup.restore(path.name)
         self.assertEqual(result["missing"], 2)
         self.assertEqual(self.profile(), original)
-        self.assertEqual(feedback.FEEDBACK._read(), {"doi:10.1/test": 1})
-        self.assertFalse(feedback.sync_all())
+        self.assertFalse((self.root / "feedback.csv").exists())
+        self.assertFalse((self.root / "seeds.csv").exists())
         paper = dict(id="2510.11111", title="Updated title", abstract="Full abstract", authors="A.",
                      published="2025-10-10", url="https://arxiv.org/abs/2510.11111", categories="test")
         self.assertEqual(pipeline.save_papers([paper], mark_new=False), 0)
@@ -191,7 +189,7 @@ class LocalBackupTests(unittest.TestCase):
                 backup.restore(first.name)
         self.assertEqual(self.profile(), current)
         self.assertEqual(backup.available(), files)
-        self.assertFalse(any(store.pending_file.exists() for store in feedback.STORES))
+        self.assertFalse(list(self.root.glob("*.pending")))
 
     def test_bookmarks_alone_restore_titles_order_and_recovery_copy(self):
         db.DB_PATH = self.root / "only-bookmarks.db"
@@ -227,25 +225,18 @@ class LocalBackupTests(unittest.TestCase):
             backup.restore(path.name)
         self.assertEqual(self.profile(), current)
 
-    def test_old_csv_restore_retains_unknown_journals(self):
-        db.DB_PATH = self.root / "empty.db"
-        db.init()
-        store = feedback.FEEDBACK
-        store.file.write_text("label,id,title\n1,doi:10.1/test,A\n-1,oa:W100,B\n1,2510.11111,C\n")
-        self.assertEqual(store.sync(), {"2510.11111": 1})
-        store.apply_ids({"2510.11111": 1})
-        store.export()
-        self.assertEqual(store._read(), {"2510.11111": 1, "doi:10.1/test": 1, "oa:W100": -1})
-
-    def test_locked_csv_does_not_replace_database_votes(self):
-        store = feedback.FEEDBACK
-        store.export()
-        store.apply_ids({"doi:10.1/test": -1})
-        store.pending_file.touch()
-        with patch("pathlib.Path.replace", side_effect=PermissionError("locked")):
-            store.flush()
-        self.assertTrue(store.pending_file.exists())
-        self.assertEqual(store._read()["doi:10.1/test"], 1)
-        feedback.Store("feedback.csv", "feedback").sync()
-        self.assertFalse(store.pending_file.exists())
-        self.assertEqual(store._read()["doi:10.1/test"], -1)
+    def test_restore_old_deflate_backup_ignores_stale_csv_files(self):
+        path = self.root / "backups" / self.start.strftime(backup.STAMP)
+        path.parent.mkdir()
+        original = self.profile()
+        with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            z.writestr("profile.json", json.dumps(original))
+        old = self.root / "feedback.csv"
+        old.write_bytes(b"label,id,title\n-1,doi:10.1/test,Test\n")
+        with db.db() as c:
+            c.execute("DELETE FROM votes")
+        backup.restore(path.name)
+        self.assertEqual(self.profile(), original)
+        self.assertEqual(old.read_bytes(), b"label,id,title\n-1,doi:10.1/test,Test\n")
+        self.assertFalse(list(self.root.glob("*.pending")))
+        self.assertFalse((self.root / "seeds.csv").exists())

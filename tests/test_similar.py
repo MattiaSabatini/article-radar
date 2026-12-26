@@ -28,14 +28,9 @@ class SimilarTests(unittest.TestCase):
         self.addCleanup(path.stop)
         db.init()
         # Store paths are fixed at construction, before the test swaps DB_PATH.
-        seeds = feedback.Store("seeds.csv", "seeds")
-        votes = feedback.Store("feedback.csv", "feedback")
-        for stub in (patch.object(feedback, "SEEDS", seeds),
-                     patch.object(feedback, "FEEDBACK", votes),
-                     patch.object(feedback, "STORES", (seeds, votes)),
-                     patch.object(feedback, "_last_vote", None)):
-            stub.start()
-            self.addCleanup(stub.stop)
+        vote = patch.object(feedback, "_last_vote", None)
+        vote.start()
+        self.addCleanup(vote.stop)
         self.client = app.app.test_client()
 
     def insert(self, pairs):
@@ -57,9 +52,8 @@ class SimilarTests(unittest.TestCase):
             c.execute("INSERT INTO seeds(paper_id) VALUES('seed')")
             c.execute("INSERT INTO votes(paper_id,label) VALUES('liked',1),('old',-1)")
             revision = db.ranking_revision(c)
-        with patch.object(feedback, "sync_all", return_value={}) as sync, patch.object(rank, "score") as score:
+        with patch.object(rank, "score") as score:
             papers = self.search()
-            sync.assert_not_called()
             score.assert_not_called()
         self.assertEqual([p["id"] for p in papers], ["seed", "old", "liked", "other"])
         self.assertEqual([p["vote"] for p in papers], [None, -1, 1, None])
@@ -77,8 +71,7 @@ class SimilarTests(unittest.TestCase):
             c.execute("INSERT INTO bookmarks(paper_id) VALUES('a')")
         original = self.search()
         self.assertTrue(original[0]["saved"])
-        with patch.object(feedback, "sync_all", return_value={}), patch.object(feedback.FEEDBACK, "export_soon"), \
-                patch.object(app, "start_job") as start_job:
+        with patch.object(app, "start_job") as start_job:
             for label in (1, -1, 0):
                 result = self.client.post("/api/vote", json={"id": "a", "label": label}).get_json()
                 self.assertTrue(result["undo"])

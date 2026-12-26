@@ -10,7 +10,6 @@ from unittest.mock import patch
 import numpy as np
 
 import db
-import feedback
 import local_backup
 import pipeline
 import rank
@@ -98,19 +97,16 @@ class RankingCacheTests(unittest.TestCase):
             external.execute("DELETE FROM seeds")
         self.assertEqual(rank.score_all()[1], "no seeds")
 
-    def test_csv_edit_and_restore_with_same_number_of_votes(self):
-        stores = (feedback.Store("seeds.csv", "seeds"), feedback.Store("feedback.csv", "feedback"))
-        with patch.object(feedback, "STORES", stores):
-            with db.db() as c:
-                c.execute("UPDATE papers SET id='doi:10.1/test' WHERE id='a'")
-            pipeline.set_votes(["doi:10.1/test"], 1)
-            original = rank.score_all()
-            snapshot = local_backup.weekly()
-            stores[1].file.write_text("label,id,title\n-1,doi:10.1/test,Test\n", encoding="utf-8")
-            feedback.sync_all()
-            self.assertEqual(rank.score_all()[1], "no seeds")
-            local_backup.restore(snapshot.name)
-            self.assertEqual(rank.score_all(), original)
+    def test_vote_edit_and_restore_with_same_number_of_votes(self):
+        with db.db() as c:
+            c.execute("UPDATE papers SET id='doi:10.1/test' WHERE id='a'")
+        pipeline.set_votes(["doi:10.1/test"], 1)
+        original = rank.score_all()
+        snapshot = local_backup.weekly()
+        pipeline.set_votes(["doi:10.1/test"], -1)
+        self.assertEqual(rank.score_all()[1], "no seeds")
+        local_backup.restore(snapshot.name)
+        self.assertEqual(rank.score_all(), original)
 
     def test_concurrent_requests_share_one_computation(self):
         pipeline.add_seeds(["a"])

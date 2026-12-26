@@ -23,8 +23,7 @@ class BookmarkTests(unittest.TestCase):
         self.cfg = dict(app.DEFAULT_CONFIG, hide_below_score=0, digest_min_score=0, new_days=1)
         for stub in (patch.object(db, "DB_PATH", Path(tmp.name) / "papers.db"),
                      patch.object(app, "load_config", return_value=self.cfg),
-                     patch.object(feedback, "sync_all", return_value={}),
-                     patch.object(feedback.FEEDBACK, "export_soon")):
+                     patch.object(feedback, "_last_vote", None)):
             stub.start()
             self.addCleanup(stub.stop)
         db.init()
@@ -63,8 +62,7 @@ class BookmarkTests(unittest.TestCase):
             revision = db.ranking_revision(c)
         self.change(self.pid)
         self.change(self.pid)
-        feedback.sync_all.assert_not_called()
-        feedback.FEEDBACK.export_soon.assert_not_called()
+        self.assertFalse(list(db.DB_PATH.parent.glob("*.csv")))
         self.assertTrue(self.page("new")["papers"][0]["saved"])
         self.assertEqual(self.page()["total"], 1)
         self.assertEqual(digest.pick_papers(self.cfg, self.now), picks)

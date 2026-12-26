@@ -19,12 +19,7 @@ class PaginationTests(unittest.TestCase):
         self.addCleanup(stack.close)
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         stack.enter_context(patch.object(db, "DB_PATH", root / "papers.db"))
-        seeds = feedback.Store("seeds.csv", "seeds")
-        votes = feedback.Store("feedback.csv", "feedback")
-        stack.enter_context(patch.multiple(feedback, SEEDS=seeds, FEEDBACK=votes,
-                                           STORES=(seeds, votes), _last_vote=None))
-        stack.enter_context(patch.object(feedback, "sync_all", return_value={}))
-        stack.enter_context(patch.object(votes, "export_soon"))
+        stack.enter_context(patch.object(feedback, "_last_vote", None))
         stack.enter_context(patch.multiple(app, PAGE_SIZE=2, _snapshots=OrderedDict()))
         stack.enter_context(patch.object(app, "load_config", return_value=dict(app.DEFAULT_CONFIG)))
         self.scores = {str(i): 90 - i for i in range(7)}

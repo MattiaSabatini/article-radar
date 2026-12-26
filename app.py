@@ -4,6 +4,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -18,6 +19,7 @@ from urllib.parse import quote, urlsplit
 from flask import Flask, Response, jsonify, render_template, request
 
 import config_file
+import csv_export
 import db
 import digest
 import feedback
@@ -115,7 +117,7 @@ def say(msg: str) -> None:
 
 
 def start_job(fn) -> bool:
-    """Reserve the download before accepting work, including seeds, CSV imports and backfill."""
+    """Reserve the download before accepting work, including seeds and backfill."""
     with status_lock:
         if status["running"]:
             return False
@@ -453,52 +455,13 @@ def job_seed(ids: list[str]) -> None:
         pipeline.embed_missing(load_config()["model"], embed_progress)
     got = cached | {p["id"] for p in papers}
     added = pipeline.add_seeds([pid for pid in ids if pid in got])
-    feedback.SEEDS.export()
     missing = [i for i in ids if i not in got]
-    msg = f"Added {added} new seed{'s' if added != 1 else ''}. You can find (and edit) them in: {feedback.SEEDS.file}"
+    msg = f"Added {added} new seed{'s' if added != 1 else ''}. See the Seeds tab."
     if missing and refused:
-        msg += f". arXiv refused to send the others for now, add them again later: {', '.join(missing)}"
+        msg += f" arXiv refused to send the others for now, add them again later: {', '.join(missing)}"
     elif missing:
-        msg += f". Not found on arXiv: {', '.join(missing)}"
+        msg += f" Not found on arXiv: {', '.join(missing)}"
     say(msg)
-
-
-def job_import(unknown: dict) -> None:
-    """Download from arXiv the papers added by hand to seeds.csv / feedback.csv."""
-    cfg = load_config()
-    all_ids = sorted({i for labels in unknown.values() for i in labels})
-    say(f"Importing {len(all_ids)} papers from the files…")
-    refused = False
-    try:
-        papers = fetch.by_ids(all_ids, on_wait=lambda s: say(f"arXiv asked to slow down: waiting {s} s…"))
-    except fetch.ArxivIncomplete as e:  # keep what arrived; the files are read again on the next request
-        papers, refused = e.partial, True
-    pipeline.save_papers(papers)
-    pipeline.embed_missing(cfg["model"], embed_progress)
-    found = {p["id"] for p in papers}
-    for store in feedback.STORES:
-        store.apply_ids({i: l for i, l in unknown.get(store.kind, {}).items() if i in found})
-    if not refused:  # if arXiv refused, keep the files as you wrote them: the rows not imported yet stay there
-        feedback.export_all()
-    missing = [i for i in all_ids if i not in found]
-    if refused:
-        feedback.reset()  # the next request reads the files again and imports the rest
-        say(f"Imported {len(found)} papers from the files; arXiv refused to send the other {len(missing)} for now, "
-            "they are imported on the next try")
-    else:
-        say(f"Imported {len(found)} papers from the files" + (f". Not found on arXiv: {', '.join(missing)}" if missing else ""))
-
-
-@app.before_request
-def sync_feedback_files():
-    """Import manual edits before calls that use the feedback files."""
-    if not request.path.startswith("/api/") or request.path in (
-        "/api/status", "/api/config", "/api/alive", "/api/backups", "/api/similar", "/api/bookmark"
-    ):
-        return
-    unknown = feedback.sync_all()
-    if unknown and not start_job(lambda: job_import(unknown)):
-        feedback.reset()  # a job is already running: retry on the next request
 
 
 @app.route("/")
@@ -668,8 +631,7 @@ def info():
         return jsonify(error="Cannot read config.json or journals.csv. Check the files and reload the page."), 500
     return jsonify(papers=n, journal_papers=n_j, liked=pos, disliked=neg, seeds=seeds, mode=mode,
                    setup=needs_setup(cfg), config=cfg, journal_names=names, journals=journal_rows,
-                   journals_file=str(journallist.FILE),
-                   seeds_file=str(feedback.SEEDS.file), feedback_file=str(feedback.FEEDBACK.file))
+                   journals_file=str(journallist.FILE))
 
 
 COLS = ("p.id,p.title,p.authors,p.abstract,p.published,p.categories,p.url,p.journal,p.source,p.doi,p.arxiv_id,p.hl,"
@@ -1001,6 +963,16 @@ def seed():
     return jsonify(started=True, count=len(ids))
 
 
+@app.route("/api/seed/remove", methods=["POST"])
+def remove_seed():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("id"), str) or not data["id"].strip():
+        return jsonify(error="A paper ID is required."), 400
+    with feedback.profile_lock, db.db() as c:
+        c.execute("DELETE FROM seeds WHERE paper_id=?", (data["id"],))
+    return jsonify(ok=True)
+
+
 @app.route("/api/journals/search", methods=["POST"])
 def search_journals():
     q = request.get_json().get("q", "").strip()
@@ -1084,7 +1056,6 @@ _pages_lock = threading.Lock()
 
 def quit_app() -> None:
     print("The window was closed: shutting down.", flush=True)
-    feedback.FEEDBACK.flush()  # a vote given in the last two seconds is written to feedback.csv first
     os._exit(0)
 
 
@@ -1127,13 +1098,37 @@ def get_status():
     return jsonify({**status, "background": " · ".join(background)})
 
 
+def direct_local_request() -> bool:
+    forwarded = ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto",
+                 "X-Real-IP", "Tailscale-User-Login")
+    return (request.remote_addr == "127.0.0.1" and request.host.partition(":")[0].lower() in ("localhost", "127.0.0.1")
+            and not any(header in request.headers for header in forwarded)
+            and (not request.origin or request.origin == request.host_url.rstrip("/")))
+
+
+@app.route("/api/export-csv", methods=["POST"])
+def export_csv():
+    """Download only the selected list from this PC. Never serve an arbitrary file."""
+    if not direct_local_request():
+        return jsonify(error="Open Article Radar on this PC to export CSV files."), 403
+    name = request.form.get("file")
+    if name not in csv_export.FILES:
+        return jsonify(error="Choose a list to export."), 400
+    try:
+        with db.db() as c:
+            content = csv_export.render(name, c)
+    except (OSError, sqlite3.Error, ValueError, csv.Error):
+        return jsonify(error="Could not read the selected list. Please try again."), 500
+    return Response(content, mimetype="text/csv", headers={
+        "Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+    })
+
+
 @app.route("/api/backups", methods=["GET", "POST"])
 def backups():
     """Only show the local backup controls on this computer. Never serve a ZIP over HTTP."""
-    host = request.host.partition(":")[0].lower()
-    if (request.remote_addr != "127.0.0.1" or host not in ("localhost", "127.0.0.1")
-            or request.headers.get("X-Forwarded-For")
-            or (request.origin and request.origin != request.host_url.rstrip("/"))):
+    if not direct_local_request():
         return jsonify(error="Open Article Radar on this PC to manage backups."), 403
     try:
         if request.method == "GET":
@@ -1143,7 +1138,7 @@ def backups():
         data = request.get_json()
         if data.get("confirm") is not True:
             return jsonify(error="Confirm the restore first."), 400
-        # Hold both locks for the entire restore, including the CSV exports.
+        # Hold both locks for the entire restore, including the journal list.
         with status_lock, scheduler.download_lock() as download, scheduler.abstracts_lock() as abstracts:
             if status["running"] or not download or not abstracts:
                 return jsonify(error="Wait for the current download to finish, then try again."), 409
@@ -1151,7 +1146,7 @@ def backups():
             status.pop("backup_error", None)
             return jsonify(result)
     except Exception as e:
-        return jsonify(error=f"Local backup error ({type(e).__name__}). Check the ZIP and close any open CSV files."), 400
+        return jsonify(error=f"Local backup error ({type(e).__name__}). Check the ZIP and write access to the data folder."), 400
 
 
 def settings_changes(data, *, setup=False):
@@ -1311,7 +1306,7 @@ def show_tray() -> bool:
     """The radar icon next to the clock: click to open, right click for Fetch new now / Quit. Orange, red while
     tray_problem() finds something."""
     return tray.start(f"http://127.0.0.1:{phone.PORT}", fetch_now=lambda: start_job(run_update_locked),
-                      describe=tray_text, before_quit=feedback.FEEDBACK.flush, problem=tray_problem)
+                      describe=tray_text, problem=tray_problem)
 
 
 def already_running() -> bool:

@@ -9,7 +9,6 @@ from unittest.mock import patch
 import app
 import config_file
 import db
-import feedback
 import journallist
 
 
@@ -23,7 +22,6 @@ class SettingsTests(unittest.TestCase):
         stack.enter_context(patch.object(app, "CONFIG_PATH", self.path))
         stack.enter_context(patch.object(db, "DB_PATH", self.csv.with_name("papers.db")))
         stack.enter_context(patch.object(journallist, "FILE", self.csv))
-        stack.enter_context(patch.object(feedback, "sync_all", return_value={}))
         stack.enter_context(patch.object(app.journals, "configure"))
         self.task = stack.enter_context(patch.object(app.scheduler, "install_task"))
         self.shortcut = stack.enter_context(patch.object(app.shortcut, "create"))

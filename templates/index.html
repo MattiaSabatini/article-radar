@@ -438,16 +438,21 @@
     <label>Seed papers: paste arXiv IDs or links of papers you like (one per line)</label>
     <textarea id="seedText" rows="3" placeholder="1706.03762&#10;https://arxiv.org/abs/2010.11929"></textarea>
     <div style="margin-top:8px"><button class="act" id="addSeed">Add as seeds</button></div>
-    <label>Seeds file (hand-editable): columns <b>id</b>, <b>title</b></label>
-    <input type="text" id="seedsFile" readonly onclick="this.select()">
-    <label>Your votes file (hand-editable): columns <b>label</b> (1 = liked, -1 = discarded), <b>id</b>, <b>title</b></label>
-    <input type="text" id="fbFile" readonly onclick="this.select()">
-    <div class="meta" style="margin-top:6px">
-      To change a vote edit its label; to remove a vote (or a seed) delete its row; to add an arXiv paper
-      write a row with its id. Save the file, then switch tab or reload the page: your edits are imported.
-    </div>
+    <div class="meta" style="margin-top:6px">To remove a seed, open the Seeds tab and choose Remove seed.</div>
 
     <section id="backupPanel" hidden>
+      <h3>Export CSV</h3>
+      <div class="meta">Download a copy of one list. Votes and seeds are saved in the local database.</div>
+      <form class="row" method="post" action="/api/export-csv" style="margin-top:8px">
+        <select name="file" aria-label="List to export">
+          <option value="feedback.csv">Votes</option>
+          <option value="seeds.csv">Seeds</option>
+          <option value="bookmarks.csv">Read later</option>
+          <option value="journals.csv">Journals</option>
+        </select>
+        <button type="submit" class="act">Export CSV</button>
+      </form>
+
       <h3>Local backups</h3>
       <label>Article Radar checks every hour while running and keeps the last three weekly ZIPs on this PC.
         They include votes, seeds, Read later, paper titles
@@ -616,8 +621,6 @@ async function loadInfo() {
   $("welcomeTime").textContent = i.config.auto_fetch_time;
   $("info").textContent = summaryText(i);
   $("info").title = "papers = all other stored papers, not counting the seeds";
-  $("fbFile").value = i.feedback_file;
-  $("seedsFile").value = i.seeds_file;
   $("jfile").value = i.journals_file;
   if (!cfg) {  // only the first time: later the list may hold edits you have not saved yet
     cfg = i.config; cfg.journals = i.journals; renderJournals();
@@ -1008,7 +1011,22 @@ function card(p, personalized = true) {
       votes.append(up, down);
     }
   } else if (view === "seeds") {
-    votes.appendChild(el("span", "tag", "seed"));  // seeds are edited in seeds.csv
+    const remove = el("button", "", "Remove seed");
+    remove.onclick = async () => {
+      if (!confirm("Remove this seed? The paper, any vote and Read later bookmark will be kept.")) return;
+      remove.disabled = true;
+      try {
+        const result = await api("/api/seed/remove", {id: p.id});
+        if (!result.ok) throw new Error();
+        ++writeSeq;
+        if (view === "seeds" && c.isConnected) leave();
+        loadInfo();
+      } catch {
+        remove.disabled = false;
+        banner("Could not remove the seed. Please try again.", true);
+      }
+    };
+    votes.append(remove);
   } else {
     const back = el("button", "", "↩ Remove vote"); back.onclick = () => send(0);
     const flip = el("button", "", view === "liked" ? "👎 Move to discarded" : "👍 Move to liked");
@@ -1171,7 +1189,9 @@ async function loadBackups() {
   const list = $("backupList"), info = $("backupInfo");
   list.replaceChildren();
   try {
-    const r = await api("/api/backups");
+    const response = await fetch("/api/backups", {cache: "no-store"});
+    if (response.status === 403) { $("backupPanel").hidden = true; return; }
+    const r = await response.json();
     if (r.error) { info.textContent = r.error; return; }
     $("backupFolder").value = r.folder;
     for (const f of r.files) {
@@ -1196,8 +1216,7 @@ $("restoreBackup").onclick = async () => {
     const r = await api("/api/backups", {name: list.value, confirm: true});
     if (r.error) { info.textContent = r.error; return; }
     alert("Restored " + r.votes + " votes and " + r.seeds + " seeds." +
-      (r.missing ? " Use Fetch new or Backfill to recover details for " + r.missing + " papers where available." : "") +
-      (r.pending ? " Close any open CSV files. The app will retry writing them." : ""));
+      (r.missing ? " Use Fetch new or Backfill to recover details for " + r.missing + " papers where available." : ""));
     location.reload();
   } catch { info.textContent = "Could not confirm the restore. Reload to check your profile."; }
   finally { $("restoreBackup").disabled = false; }
