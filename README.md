@@ -63,8 +63,11 @@ Next time, open the app from the desktop icon (on Linux also from the applicatio
   offline. Each result shows your current vote or a **seed** tag. Use 👍 or 👎 to vote, or click the
   selected button again to clear your vote. **Undo** is available for five seconds, even after closing the
   dialog. Voting updates your preferences and keeps the results in similarity order. Seeds are read-only here.
-- **Discarded** loads 200 papers at a time. Press **Show more** to see the next 200. Search, filters and sorting
-  cover the entire list, and the count shows all matching papers. Changing a vote can reorder the remaining papers.
+- **Show more** continues the original order and match scores in **New**, **Unvoted**, **Archive**,
+  **Discarded** and **Read later**, up to 200 papers at a time. Votes are saved immediately.
+  Click the active tab again, switch tabs, reload the page or change the search, source or sort order
+  for an updated ranking. Article Radar remembers the IDs and scores of up to eight recent lists in
+  memory. If a list expires, select the tab again to start fresh.
 - **Fetch new** downloads the latest papers at once; a progress bar shows how far it is.
 - The drop-down next to it changes the order (best match, newest, oldest, worst match); the search box looks in
   titles, abstracts and authors of the open tab.

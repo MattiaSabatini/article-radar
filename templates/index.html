@@ -506,10 +506,8 @@
 let view = "new";
 let polling = null;
 let cfg = null;           // config as loaded from the server (journals list is edited in place)
-const pagedViews = new Set(["new", "unvoted", "archive", "disliked", "saved"]);
-const trackShown = new Set(["disliked", "saved"]);
-let offset = 0;
-let total = 0;
+let paging = null, listInUse = false;
+let writeSeq = 0;  // detect changes that overlap a page request
 
 const $ = (id) => document.getElementById(id);
 const api = async (url, body) => {
@@ -686,6 +684,8 @@ function bookmarkButton(p, leave) {
   if (leave) button.append(el("span"));  // compact icon in the Similar papers dialog
   showBookmark(button, p.saved);
   button.onclick = async () => {
+    listInUse = true;
+    ++writeSeq;
     const saved = button.getAttribute("aria-pressed") !== "true";
     button.disabled = true;
     const write = api("/api/bookmark", {id: p.id, saved});
@@ -756,11 +756,21 @@ function reflectVote(id, label) {
     const tag = row.querySelector(".rating");
     if (tag) showRating(tag, label);
   }
+  // Keep the original position if a vote from Similar papers is toggled or undone.
+  if (["new", "unvoted", "disliked"].includes(view)) {
+    for (const card of $("list").querySelectorAll(".card:not(.gone)")) {
+      if (card.dataset.id !== id) continue;
+      card.hidden = view === "disliked" ? label !== -1 : !!label;
+      showCount();
+      checkEmpty();
+      break;
+    }
+  }
 }
 
 function refreshAfterRelatedVote() {
-  // Archive and Read later keep their cards. Voting can add or remove papers in these tabs.
-  if (["new", "unvoted", "liked", "disliked"].includes(view)) {
+  // Liked is a single, unpaged list. Open ranked pages stay in their original order.
+  if (view === "liked") {
     if (!$("similar").open) { load(); return; }
     refreshAfterSimilar = true;
   }
@@ -793,6 +803,7 @@ function relatedActions(paper) {
 // A single dialog preserves the current list, filters and scroll position.
 let similarSeq = 0;
 async function showSimilar(p) {
+  listInUse = true;
   const mine = ++similarSeq, dialog = $("similar"), results = $("similarResults");
   $("similarSource").textContent = p.title;
   const message = (text) => results.replaceChildren(el("div", "meta", text));
@@ -846,6 +857,8 @@ function dismissVote() {
 }
 
 function queueVote(action) {
+  listInUse = true;
+  ++writeSeq;
   voteWrites = voteWrites.then(action).catch(() => {
     dismissVote();
     $("voteMessage").textContent = "Could not confirm the change. Check your vote.";
@@ -896,7 +909,7 @@ function offerUndo(result, label, paper, marker, restore) {
 
 function card(p, personalized = true) {
   const c = el("div", "card");
-  if (trackShown.has(view)) c.dataset.id = p.id;
+  c.dataset.id = p.id;
 
   const score = el("div", "score", personalized ? String(Math.round(p.score)) : "—");
   if (!personalized) score.title = "Like a paper or add a seed to see match scores";
@@ -930,12 +943,11 @@ function card(p, personalized = true) {
   const leave = () => {  // the card leaves this tab
     if (!c.isConnected || c.classList.contains("gone")) return;
     c.classList.add("gone");
-    total = Math.max(0, total - 1); offset = Math.max(0, offset - 1);
-    $("count").textContent = papersLabel(total);
+    showCount();
     setTimeout(() => {
       if (!c.isConnected || !c.classList.contains("gone")) return;
       c.remove();
-      if (trackShown.has(view) && total && !$("list").children.length) load();
+      if (paging && !$("list").querySelector(".card:not(.gone):not([hidden])")) load(true);
       else checkEmpty();
     }, 250);
   };
@@ -943,21 +955,20 @@ function card(p, personalized = true) {
     if (c.classList.contains("gone")) return;
     const origin = view;
     sendVote(p, label, votes, result => {
-      if (!result.undo) { load(); return; }
       let marker;
-      // The first like can move other papers between New and Unvoted immediately.
-      if (!personalized && label === 1 && c.isConnected && view === origin) {
-        load();
-      } else if (keepCard) {
+      if (keepCard) {
         markVote(up, down, label);
       } else if (c.isConnected && view === origin) {
-        marker = document.createComment("vote");
-        c.before(marker);
+        if (result.undo) {
+          marker = document.createComment("vote");
+          c.before(marker);
+        }
         leave();
       }
       loadInfo();
+      if (!result.undo) return;
       offerUndo(result, label, p, marker, () => {
-        // A tab change, new search or first like may have replaced the entire list.
+        // A tab change or new search may have replaced the entire list.
         if (view !== origin || !(keepCard ? c.isConnected : marker?.isConnected)) {
           load();
           return;
@@ -966,8 +977,7 @@ function card(p, personalized = true) {
           $("list").querySelector(".empty")?.remove();
           c.classList.remove("gone");
           marker.replaceWith(c);
-          total++; offset++;
-          $("count").textContent = papersLabel(total);
+          showCount();
         }
         loadInfo();
       });
@@ -978,7 +988,11 @@ function card(p, personalized = true) {
     votes.append(up, down);
     if (view === "new") {  // not now: waits in Unvoted, no vote, the ranking does not change
       const later = el("button", "later", "⏭ Move to Unvoted");
-      later.onclick = async () => { await api("/api/later", {id: p.id}); leave(); loadInfo(); };
+      later.onclick = async () => {
+        listInUse = true;
+        await api("/api/later", {id: p.id});
+        leave(); loadInfo();
+      };
       votes.append(later);
     }
   } else if (view === "archive" || view === "saved") {
@@ -1009,8 +1023,14 @@ function card(p, personalized = true) {
   return c;
 }
 
+function showCount() {
+  const visible = $("list").querySelectorAll(".card:not(.gone):not([hidden])").length;
+  $("count").textContent = papersLabel(visible + (paging?.remaining || 0));
+}
+
 function checkEmpty() {
-  if (!$("list").children.length) {
+  $("list").querySelector(".empty")?.remove();
+  if (!paging && !$("list").querySelector(".card:not(.gone):not([hidden])")) {
     const msg = {
       archive: "No papers match.",
       saved: $("jfilter").value ? "No saved papers match this source." : "Use Read later on a paper to save it here.",
@@ -1026,27 +1046,33 @@ function checkEmpty() {
 }
 
 let loadSeq = 0;  // numbers the loads, so that only the most recent one draws the list
-async function load(append) {
+async function load(append = false) {
   if (view === "settings") { loadInfo(); return; }  // Settings is a page of its own, not a list
-  const mine = ++loadSeq;
   const list = $("list"), more = $("more");
-  if (!append) { list.innerHTML = ""; offset = 0; more.style.display = "none"; }
+  if (append && (!paging || more.disabled)) return;
+  const mine = ++loadSeq;
+  more.disabled = true;
+  if (!append) {
+    clearTimeout(window.searchTimer);
+    list.replaceChildren();
+    paging = null;
+    listInUse = false;
+    more.style.display = "none";
+  } else {
+    listInUse = true;
+  }
+  const pending = writeSeq;
   await voteWrites;
   if (bookmarkWrites.size) await Promise.allSettled(bookmarkWrites);
   if (mine !== loadSeq) return;
-  const start = offset;
-  let url = `/api/papers?view=${view}&sort=${$("sort").value}&journal=${encodeURIComponent($("jfilter").value)}`;
-  url += `&q=${encodeURIComponent($("q").value)}`;  // the search works in every list
-  if (pagedViews.has(view)) url += `&offset=${offset}`;
-  // A changed vote can move papers across page boundaries. Keep the cards already on screen.
-  const body = append && trackShown.has(view)
-    ? {shown: Array.from(list.querySelectorAll(".card:not(.gone)"), c => c.dataset.id)}
-    : undefined;
-  more.disabled = true;
+  const params = new URLSearchParams({view, sort: $("sort").value, journal: $("jfilter").value, q: $("q").value});
+  if (append) {
+    params.set("snapshot", paging.snapshot);
+    params.set("offset", paging.offset);
+  }
   let r;
   try {
-    r = await api(url, body);
-    if (r.error) throw new Error(r.error);
+    r = await api("/api/papers?" + params);
   } catch {
     if (mine === loadSeq) banner("Could not load papers. Please try again.", true);
     return;
@@ -1054,17 +1080,29 @@ async function load(append) {
     if (mine === loadSeq) more.disabled = false;
   }
   if (mine !== loadSeq) return;  // a newer load started while this one waited: it will draw instead
-  if (append && start !== offset) return load(true);  // a vote or undo completed during the request
+  if (r.error) {
+    // An expired list cannot safely continue with a different ranking.
+    more.style.display = "none";
+    banner(r.error, true);
+    return;
+  }
+  if (pending !== writeSeq) return load(append);
+  paging = r.has_more ? {snapshot: r.snapshot, offset: r.next_offset, remaining: r.total - r.next_offset} : null;
   r.papers.forEach((p) => list.appendChild(card(p, r.personalized)));
-  total = r.total; offset += r.papers.length;
-  more.style.display = pagedViews.has(view) && (r.has_more ?? (offset < total)) ? "block" : "none";
-  $("count").textContent = papersLabel(r.total);  // papers in the current tab, with the source filter
+  more.style.display = paging ? "block" : "none";
+  showCount();
   checkEmpty();
   loadInfo();
 }
 
 /* ---------- background jobs ---------- */
-async function poll() {
+function updateAfterFetch(s) {
+  if (!listInUse || view === "settings") return load();
+  banner((s.message || "Download complete.") + " Select the tab again to see updates.", false);
+  loadInfo();
+}
+
+async function poll(initial = false) {
   const s = await api("/api/status");
   banner(s.error || (s.running ? "⏳ " + s.message : s.message), !!s.error);
   ["update", "addSeed", "backfill"].forEach((id) => { $(id).disabled = s.running; });
@@ -1072,7 +1110,7 @@ async function poll() {
   showProgress(s);
   if (!s.running) {
     clearInterval(polling); polling = null;
-    if (!s.error) load();
+    if (!s.error && !initial) updateAfterFetch(s);
     if (s.background && !bgTimer) bgTimer = setTimeout(bgPoll, 10000);
   }
 }
@@ -1086,7 +1124,7 @@ function showProgress(s) {
   $("progressText").textContent = `${s.step} · ${pct}%`;
 }
 // After a Fetch the missing abstracts are searched on arXiv in the background (slow: one request every 3 s).
-// Show how it goes without reloading the list; reload it once when it ends (new abstracts, new scores).
+// Report new abstracts without replacing a list that is already being read.
 let bgTimer = null;
 async function bgPoll() {
   const s = await api("/api/status");
@@ -1097,17 +1135,18 @@ async function bgPoll() {
     bgTimer = setTimeout(bgPoll, 10000);
   } else {
     banner(s.message, !!s.error);
-    load();
+    if (!s.error) updateAfterFetch(s);
   }
 }
-function startPolling() {
+function startPolling(initial = false) {
   if (!polling) polling = setInterval(poll, 1000);
-  poll();
+  poll(initial);
 }
 
 /* ---------- wiring ---------- */
 // Choosing a tab (including Settings) un-selects the others: exactly one is selected at a time.
 function showView(name) {
+  clearTimeout(window.searchTimer);
   view = name;
   $("sort").querySelector('[value="date"]').textContent = view === "saved" ? "Recently saved" : "Newest first";
   $("sort").querySelector('[value="date_asc"]').textContent = view === "saved" ? "First saved" : "Oldest first";
@@ -1303,8 +1342,9 @@ if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWor
 // connection drops and the app quits by itself (and with it the run.bat window). See /api/alive.
 try { new EventSource("/api/alive"); } catch (e) { /* without it the app just keeps running */ }
 
+window.addEventListener("scroll", () => { listInUse = true; }, {passive: true});
 load();
-startPolling();  // a download may already be running (e.g. Fetch new at start-up): follow it; stops at once if not
+startPolling(true);  // follow a download at startup without loading the same list twice
 loadSchedule();
 </script>
 </body>

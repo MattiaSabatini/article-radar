@@ -6,7 +6,9 @@ import socket
 import sys
 import threading
 import time
+import uuid
 import webbrowser
+from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -59,6 +61,9 @@ DEFAULT_CONFIG = {
     "telegram_token": "", "telegram_chat_id": "",
 }
 PAGE_SIZE = 200
+MAX_SNAPSHOTS = 8  # recent open lists across browser tabs and devices
+_snapshots = OrderedDict()
+_snapshots_lock = threading.Lock()
 
 app = Flask(__name__)
 status = {"running": False, "message": "", "error": None, "progress": None, "step": ""}
@@ -698,16 +703,61 @@ def arrange(items: list, sort: str, score_of) -> list:
     return items
 
 
-def page_rows(c, page, *, with_votes=False):
+def page_rows(c, page, *, with_votes=False, view=None):
     """Fetch full records only for the selected IDs, in the requested order."""
     if not page:
         return []
     marks = ",".join("?" * len(page))
     fields = COLS + (", v.label AS vote, (s.paper_id IS NOT NULL) AS seed" if with_votes else "")
     joins = JOINS if with_votes else ""
-    rows = c.execute(f"SELECT {fields} FROM papers p {joins} WHERE p.id IN ({marks})", page)
+    condition = ""
+    if view in ("new", "unvoted"):
+        fields += ", p.added, p.later"
+        joins = JOINS
+        condition = " AND v.paper_id IS NULL AND s.paper_id IS NULL AND p.embedding IS NOT NULL"
+        if view == "new":
+            condition += " AND p.later IS NULL"
+    elif view == "saved":
+        condition = " AND EXISTS(SELECT 1 FROM bookmarks b WHERE b.paper_id=p.id)"
+    elif view == "disliked":
+        joins = JOINS
+        condition = " AND v.label=-1"
+    rows = c.execute(f"SELECT {fields} FROM papers p {joins} WHERE p.id IN ({marks}){condition}", page)
     by_id = {r["id"]: r for r in rows}
-    return [by_id[pid] for pid in page]
+    return [by_id[pid] for pid in page if pid in by_id]
+
+
+def ordered_page(c, key, order, offset, personalized, token=None, legacy_total=None):
+    """Keep the original ranking, but recheck membership and fetch live votes and bookmarks."""
+    view = key[0]
+    offset = min(offset, len(order))
+    rows, scores = [], {}
+    while offset < len(order) and len(rows) < PAGE_SIZE:
+        batch = order[offset:offset + PAGE_SIZE - len(rows)]
+        scores.update(batch)
+        rows.extend(page_rows(c, [pid for pid, _ in batch], view=view, with_votes=view in ("archive", "saved")))
+        offset += len(batch)  # advance past skipped papers too
+    more = offset < len(order)
+    if more and token is None and legacy_total is None:
+        token = uuid.uuid4().hex
+        with _snapshots_lock:
+            _snapshots[token] = (key, order, personalized)
+            if len(_snapshots) > MAX_SNAPSHOTS:
+                _snapshots.popitem(last=False)
+    return jsonify(papers=pack(rows, scores), personalized=personalized, has_more=more,
+                   total=len(order) if legacy_total is None else legacy_total, snapshot=token, next_offset=offset)
+
+
+def next_page(token, key, offset):
+    with _snapshots_lock:
+        saved = _snapshots.get(token)
+        if saved is None or saved[0] != key:
+            return jsonify(error="This list has expired. Select the tab again to refresh it."), 410
+        _snapshots.move_to_end(token)
+        _, order, personalized = saved
+    with db.db() as c:
+        c.execute("BEGIN")
+        return ordered_page(c, key, order, offset, personalized, token)
 
 
 @app.route("/api/similar")
@@ -744,7 +794,8 @@ def papers():
     when you voted, Read later by save order, Seeds by when they were added. New and Unvoted are papers not voted
     on yet, whatever its date or how it got here: New the ones that reached the radar in the last `new_days`
     days, Unvoted all the older ones. New, Unvoted, Archive, Read later and Discarded support `offset`.
-    When appending to Read later or Discarded the browser can POST the IDs already shown.
+    Show more sends the snapshot and next_offset of the previous response. Older clients
+    can still POST the IDs already shown for Read later or Discarded.
     """
     view = request.args.get("view", "new")
     offset = max(0, request.args.get("offset", 0, type=int))
@@ -757,19 +808,27 @@ def papers():
         shown = set(ids)
     sort = request.args.get("sort", "score")  # the page opens on Best match first too
     journal = request.args.get("journal", "")
-    cfg = load_config()
+    query = request.args.get("q", "").strip()
+    if sort not in SORTS:
+        sort = "date"
+    key = (view, sort, journal, query)
+    token = request.args.get("snapshot")
+    if token is not None:
+        return next_page(token, key, offset)
+
     scores, mode = rank.score_all()
     src_sql, src_params = source_condition(journal)
-    query = request.args.get("q", "").strip()  # the search box works in every list
     if query:
         src_sql += " AND (p.title LIKE ? OR p.abstract LIKE ? OR p.authors LIKE ?)"
         src_params = [*src_params, *[f"%{query}%"] * 3]
-    if sort not in SORTS:
-        sort = "date"
     by_score = lambda out: arrange(out, sort, lambda p: p["score"])  # every order; stable: date order on ties
 
     with db.db() as c:
+        c.execute("BEGIN")
+        personalized = True
+        legacy_total = None
         if view in ("new", "unvoted"):
+            cfg = load_config()
             # Before the first usable positive example all scores are placeholders.
             # Bypass the list filter only, leaving the saved setting and digest unchanged.
             personalized = mode in ("similarity", "classifier")
@@ -779,19 +838,19 @@ def papers():
             # otherwise; a paper OpenAlex added months late is new when it arrives; Unvoted keeps it until you vote
             since = (datetime.now(timezone.utc) - timedelta(days=int(cfg.get("new_days") or 1))).isoformat()
             rows = c.execute(
-                f"SELECT {COLS}, p.added, p.later FROM papers p {JOINS} "
+                f"SELECT p.id, p.published, p.added, p.later FROM papers p {JOINS} "
                 "WHERE v.paper_id IS NULL AND s.paper_id IS NULL AND p.embedding IS NOT NULL" + src_sql,
                 src_params,
             ).fetchall()
             # "Move to Unvoted" on a card (p.later) sends a paper there at once, without a vote
             is_new = lambda r: not r["later"] and (r["added"] or "") >= since and scores.get(r["id"], 0.0) >= low
-            out = pack([r for r in rows if is_new(r) == (view == "new")], scores)
-            out.sort(key=lambda p: (p["published"], p["score"]), reverse=True)  # newest first
-            by_score(out)
-            return jsonify(papers=out[offset : offset + PAGE_SIZE], total=len(out), personalized=personalized)
+            rows = [r for r in rows if is_new(r) == (view == "new")]
+            by_match = lambda pid: round(scores.get(pid, 0.0), 1)
+            rows.sort(key=lambda r: (r["published"] or "", by_match(r["id"])), reverse=True)
+            ids = [r["id"] for r in rows]
+            arrange(ids, sort, by_match)
 
-        if view in ("disliked", "saved"):
-            c.execute("BEGIN")
+        elif view in ("disliked", "saved"):
             if view == "saved":
                 sql = "SELECT p.id FROM bookmarks b JOIN papers p ON p.id=b.paper_id WHERE 1=1"
                 order = " ORDER BY b.rowid DESC"
@@ -800,16 +859,13 @@ def papers():
                 sql = "SELECT p.id FROM votes v JOIN papers p ON p.id=v.paper_id WHERE v.label=-1"
                 order = " ORDER BY v.ts DESC, v.rowid ASC"
             ids = [r[0] for r in c.execute(sql + src_sql + order, src_params)]
-            total = len(ids)
             if shown is not None:
-                # Changing a vote may reorder every score, including papers on earlier pages.
+                legacy_total = len(ids)
                 ids = [pid for pid in ids if pid not in shown]
                 offset = 0
             arrange(ids, sort, lambda pid: round(scores.get(pid, 0.0), 1))
-            rows = page_rows(c, ids[offset : offset + PAGE_SIZE], with_votes=view == "saved")
-            return jsonify(papers=pack(rows, scores), total=total, has_more=offset + PAGE_SIZE < len(ids))
 
-        if view == "liked":  # date order = most recently voted first
+        elif view == "liked":  # date order = most recently voted first
             rows = c.execute(
                 f"SELECT {COLS} FROM papers p JOIN votes v ON v.paper_id=p.id "
                 "WHERE v.label=1" + src_sql + " ORDER BY v.ts DESC", src_params,
@@ -818,7 +874,7 @@ def papers():
             by_score(out)
             return jsonify(papers=out, total=len(out))
 
-        if view == "seeds":  # date order = most recently added first
+        elif view == "seeds":  # date order = most recently added first
             rows = c.execute(
                 f"SELECT {COLS} FROM papers p JOIN seeds s ON s.paper_id=p.id WHERE 1=1" + src_sql
                 + " ORDER BY s.ts DESC, p.published DESC",
@@ -828,23 +884,12 @@ def papers():
             by_score(out)
             return jsonify(papers=out, total=len(out))
 
-        # archive: everything stored, with search, journal filter, sorting and paging
-        q = request.args.get("q", "").strip()
-        conds, params = [], []
-        if q:
-            conds.append("(p.title LIKE ? OR p.abstract LIKE ? OR p.authors LIKE ?)")
-            params += [f"%{q}%"] * 3
-        if journal == "__arxiv__":
-            conds.append("p.journal IS NULL")
-        elif journal:
-            conds.append("p.journal = ?")
-            params.append(journal)
-        where = ("WHERE " + " AND ".join(conds)) if conds else ""
-        c.execute("BEGIN")
-        ids = [r[0] for r in c.execute(f"SELECT p.id FROM papers p {where} ORDER BY p.published DESC", params)]
-        arrange(ids, sort, lambda i: scores.get(i, 0.0))
-        rows = page_rows(c, ids[offset : offset + PAGE_SIZE], with_votes=True)
-    return jsonify(papers=pack(rows, scores), total=len(ids))
+        else:  # Archive
+            sql = "SELECT p.id FROM papers p WHERE 1=1" + src_sql + " ORDER BY p.published DESC"
+            ids = [r[0] for r in c.execute(sql, src_params)]
+            arrange(ids, sort, lambda pid: scores.get(pid, 0.0))
+        order = tuple((pid, scores.get(pid, 0.0)) for pid in ids)
+        return ordered_page(c, key, order, offset, personalized, legacy_total=legacy_total)
 
 
 @app.route("/api/bookmark", methods=["POST"])
