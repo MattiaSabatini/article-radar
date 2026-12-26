@@ -203,7 +203,7 @@
     </div>
     <div class="row2">
       <button class="act" id="update">Fetch new</button>
-      <select id="sort" title="Order of the list in every tab" autocomplete="off">  <!-- the app always opens on Best match first -->
+      <select id="sort" aria-label="Sort this tab" title="Each tab remembers its order until you reload the page" autocomplete="off">
         <option value="date">Newest first</option><option value="date_asc">Oldest first</option>
         <option value="score" selected>Best match first</option><option value="score_asc">Worst match first</option>
       </select>
@@ -513,6 +513,8 @@
 
 <script>
 let view = "new";
+// Page-local choices. The date order in these lists is the time of the vote or save.
+const sortByTab = {liked: "date", disliked: "date", saved: "date"};
 let polling = null;
 let cfg = null;           // config as loaded from the server (journals list is edited in place)
 let paging = null, listInUse = false;
@@ -1172,10 +1174,15 @@ function showView(name) {
   clearTimeout(window.searchTimer);
   $("downloadNotice").textContent = "";
   view = name;
-  $("sort").querySelector('[value="date"]').textContent = view === "saved" ? "Recently saved" : "Newest first";
-  $("sort").querySelector('[value="date_asc"]').textContent = view === "saved" ? "First saved" : "Oldest first";
-  document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b.dataset.view === name));
   const settings = name === "settings";
+  if (!settings) {
+    const sort = $("sort");
+    const voted = view === "liked" || view === "disliked";
+    sort.querySelector('[value="date"]').textContent = view === "saved" ? "Recently saved" : voted ? "Recently voted" : "Newest first";
+    sort.querySelector('[value="date_asc"]').textContent = view === "saved" ? "First saved" : voted ? "First voted" : "Oldest first";
+    sort.value = sortByTab[view] || "score";
+  }
+  document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b.dataset.view === name));
   $("settingsPanel").hidden = !settings;                       // Settings replaces the list...
   $("welcome").hidden = settings || !window.firstUse || window.setupShown;
   $("setup").hidden = settings || !window.setupShown;
@@ -1235,7 +1242,10 @@ $("q").oninput = () => {
 };
 $("q").onkeydown = (e) => { if (e.key === "Enter") { clearTimeout(window.searchTimer); load(); } };
 $("jfilter").onchange = () => load();
-$("sort").onchange = () => load();
+$("sort").onchange = () => {
+  sortByTab[view] = $("sort").value;
+  load();
+};
 // Keep refusals visible even if a progress poll refreshes the banner for another job.
 async function requestDownload(url, data) {
   const notice = $("downloadNotice");

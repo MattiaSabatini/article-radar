@@ -70,8 +70,9 @@ Next time, open the app from the desktop icon (on Linux also from the applicatio
   for an updated ranking. Article Radar remembers the IDs and scores of up to eight recent lists in
   memory. If a list expires, select the tab again to start fresh.
 - **Fetch new** downloads the latest papers at once; a progress bar shows how far it is.
-- The drop-down next to it changes the order (best match, newest, oldest, worst match); the search box looks in
-  titles, abstracts and authors of the open tab.
+- Each tab remembers its sort order until you reload or close the page. **Liked** and **Discarded**
+  start with your most recent votes, **Read later** with your most recent saves, and the other lists
+  with **Best match first**. The search box looks in titles, abstracts and authors of the open tab.
 - In every abstract the **key sentence**, the one that says what the paper does ("We present…", "Here we
   report…"), is underlined, to skim faster.
 - **Low matches** defaults to 5 out of 100. Until you have a seed or liked paper ready for ranking,
