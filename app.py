@@ -607,8 +607,9 @@ def phone_action():
 
 @app.route("/api/info")
 def info():
-    _, mode = rank.score_all()
     with db.db() as c:
+        c.execute("BEGIN")
+        mode = rank.current_mode(c)
         # seeds are shown separately in the header, so "papers" counts only the others
         n = c.execute("SELECT COUNT(*) FROM papers WHERE id NOT IN (SELECT paper_id FROM seeds)").fetchone()[0]
         n_j = c.execute("SELECT COUNT(*) FROM papers WHERE journal IS NOT NULL").fetchone()[0]

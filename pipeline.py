@@ -235,9 +235,12 @@ def add_seeds(ids: list[str]) -> None:
         c.executemany("INSERT OR IGNORE INTO seeds(paper_id) VALUES(?)", [(i,) for i in ids])
 
 
-def load_embeddings() -> tuple[list[str], np.ndarray]:
-    with db() as c:
-        rows = c.execute("SELECT id, embedding FROM papers WHERE embedding IS NOT NULL").fetchall()
+def load_embeddings(c=None) -> tuple[list[str], np.ndarray]:
+    """Use the caller's read transaction when loading the ranking inputs together."""
+    if c is None:
+        with db() as connection:
+            return load_embeddings(connection)
+    rows = c.execute("SELECT id, embedding FROM papers WHERE embedding IS NOT NULL").fetchall()
     if not rows:
         return [], np.zeros((0, 0), dtype=np.float32)
     ids = [r["id"] for r in rows]

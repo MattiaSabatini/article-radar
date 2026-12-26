@@ -114,8 +114,10 @@ app, quit it from the icon and start it again, so that the server loads the new 
    model that runs on your computer (`BAAI/bge-small-en-v1.5`, through sentence-transformers). Papers on similar
    topics get similar vectors. A paper without abstract is embedded from its title.
 3. **Learning what you like.** The positive examples are your seeds and your 👍; the negative ones your 👎 (a seed you
-   discard counts as negative). The score (0–100) is computed again from all of them every time a list is loaded, so
-   each vote counts at once. There are two stages:
+   discard counts as negative). Scores (0–100) are kept in memory and reused across tabs, searches and the
+   digest within each running process. Changing votes, seeds, paper IDs or embeddings invalidates the scores,
+   including changes from a restore or a scheduled download. The next list uses the updated ranking.
+   There are two stages:
    - **At the start: similarity.** The average vector of your positive examples is your "interest profile"; every
      paper is scored by its cosine similarity to it (scaled to 0–100). Your 👎 are kept but not used yet: with few
      examples, subtracting them made the ranking worse.

@@ -18,6 +18,27 @@ def db():
         conn.close()
 
 
+def ranking_revision(c: sqlite3.Connection) -> bytes:
+    return c.execute("SELECT revision FROM ranking_state WHERE id=1").fetchone()[0]
+
+
+def _init_ranking_state(c: sqlite3.Connection) -> None:
+    """Track only ranking inputs. Triggers also see commits from the separate scheduled task."""
+    c.execute("CREATE TABLE IF NOT EXISTS ranking_state(id INTEGER PRIMARY KEY CHECK(id=1), revision BLOB NOT NULL)")
+    c.execute("INSERT OR IGNORE INTO ranking_state VALUES(1, randomblob(16))")
+    for table, columns in (("papers", ("id", "embedding")), ("votes", ("paper_id", "label")),
+                           ("seeds", ("paper_id",))):
+        changed = " OR ".join(f"OLD.{col} IS NOT NEW.{col}" for col in columns)
+        for event in ("INSERT", "DELETE", "UPDATE"):
+            action = event
+            condition = ""
+            if event == "UPDATE":
+                action += " OF " + ", ".join(columns)
+                condition = "WHEN " + changed
+            c.execute(f"CREATE TRIGGER IF NOT EXISTS ranking_{table}_{event} AFTER {action} ON {table} "
+                      f"{condition} BEGIN UPDATE ranking_state SET revision=randomblob(16) WHERE id=1; END")
+
+
 def init():
     with db() as c:
         c.executescript(
@@ -61,3 +82,4 @@ def init():
                 c.execute(f"ALTER TABLE papers ADD COLUMN {col} {ddl}")
         # papers stored before this column existed: the best guess is their own date
         c.execute("UPDATE papers SET added = published WHERE added IS NULL")
+        _init_ranking_state(c)

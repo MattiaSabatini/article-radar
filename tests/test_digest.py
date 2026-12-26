@@ -86,11 +86,14 @@ class DigestTests(unittest.TestCase):
             c.executemany("INSERT INTO papers(id,embedding) VALUES(?,?)",
                           [(pid, vectors[label].tobytes()) for pid, label in examples])
             c.executemany("INSERT INTO votes(paper_id,label) VALUES(?,?)", examples)
-        normal, mode = rank.score_all()
-        self.assertEqual(mode, "classifier")
         with patch.object(rank, "load_embeddings", wraps=rank.load_embeddings) as load:
+            with db.db() as c:
+                self.assertEqual(rank.current_mode(c), "classifier")
+            load.assert_not_called()
+            normal, mode = rank.score_all()
+            self.assertEqual(mode, "classifier")
             scores, similar = rank.digest_scores()
-            load.assert_called_once_with()
+            load.assert_called_once()
         self.assertEqual(scores, normal)
         self.assertAlmostEqual(similar["candidate"], 80.0, places=4)
         self.assertEqual(similar["discarded_seed"], 0)
