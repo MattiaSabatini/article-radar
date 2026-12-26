@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
+import config_file
 import db
 import feedback
 
@@ -191,14 +192,7 @@ def _replace(path: Path, content: bytes | None) -> None:
     if content is None:
         path.unlink(missing_ok=True)
         return
-    f = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
-    temp = Path(f.name)
-    try:
-        with f:
-            f.write(content)
-        temp.replace(path)
-    finally:
-        temp.unlink(missing_ok=True)
+    config_file.replace(path, content)
 
 
 def restore(name: str) -> dict:

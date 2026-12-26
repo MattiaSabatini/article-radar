@@ -1,0 +1,97 @@
+"""Settings and setup use a disposable profile. No actual tasks, mail or downloads."""
+import os
+import tempfile
+import unittest
+from contextlib import ExitStack
+from pathlib import Path
+from unittest.mock import patch
+
+import app
+import config_file
+import db
+import feedback
+import journallist
+
+
+class SettingsTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+        self.path = self.root / "config.json"
+        self.csv = self.root / "data" / "journals.csv"
+        stack.enter_context(patch.object(app, "CONFIG_PATH", self.path))
+        stack.enter_context(patch.object(db, "DB_PATH", self.csv.with_name("papers.db")))
+        stack.enter_context(patch.object(journallist, "FILE", self.csv))
+        stack.enter_context(patch.object(feedback, "sync_all", return_value={}))
+        stack.enter_context(patch.object(app.journals, "configure"))
+        self.task = stack.enter_context(patch.object(app.scheduler, "install_task"))
+        self.shortcut = stack.enter_context(patch.object(app.shortcut, "create"))
+        self.job = stack.enter_context(patch.object(app, "start_job"))
+        self.client = app.app.test_client()
+        self.journal = {"name": "Física, A", "id": "S123", "days": 12, "enabled": False}
+        self.changes = {"categories": ["math.AG"], "auto_fetch_time": "09:30",
+                        "digest_top_n": 8, "journals": [self.journal]}
+
+    def test_settings_round_trip_and_standalone_csv_write(self):
+        self.assertEqual(app.load_config(), app.DEFAULT_CONFIG)
+        result = self.client.post("/api/config", json=self.changes)
+        self.assertEqual(result.status_code, 200)
+        cfg = app.load_config()
+        self.assertNotIn("journals", cfg)
+        for key in ("categories", "auto_fetch_time", "digest_top_n"):
+            self.assertEqual(cfg[key], self.changes[key])
+        self.assertEqual(journallist.read(), [dict(self.journal, mode="all")])
+        self.assertEqual(result.get_json()["journals"], journallist.read())
+        original = self.csv.read_bytes()
+        self.assertTrue(original.startswith(b"\xef\xbb\xbf"))
+        with patch.object(os, "fsync", side_effect=OSError):
+            with self.assertRaises(OSError):
+                journallist.write([])
+        self.assertEqual(self.csv.read_bytes(), original)
+        self.assertEqual(self.client.post("/api/config", json={"journals": []}).status_code, 200)
+        self.assertEqual(journallist.read(), [])
+
+    def test_failed_setup_does_not_run_follow_up_actions(self):
+        app.load_config()
+        with patch.object(os, "replace", side_effect=PermissionError):
+            result = self.client.post("/api/setup", json={"daily": True, "desktop": True})
+        self.assertEqual(result.status_code, 500)
+        self.assertIn("error", result.get_json())
+        self.assertFalse(app.load_config()["setup_done"])
+        self.job.assert_not_called()
+        self.task.assert_not_called()
+        self.shortcut.assert_not_called()
+
+    def test_failed_save_is_reported_and_can_be_retried(self):
+        app.save_config({"smtp_password": "sample secret"})
+        journallist.write([])
+        before = self.path.read_bytes(), self.csv.read_bytes()
+        with patch.object(os, "replace", side_effect=PermissionError("sample secret")):
+            result = self.client.post("/api/config", json=self.changes)
+        self.assertEqual(result.status_code, 500)
+        self.assertNotIn("sample secret", result.get_json()["error"])
+        self.assertEqual(before, (self.path.read_bytes(), self.csv.read_bytes()))
+        self.assertEqual(self.client.post("/api/config", json=self.changes).status_code, 200)
+        self.assertEqual(app.load_config()["smtp_password"], "sample secret")
+
+    def test_bad_input_never_replaces_existing_settings(self):
+        app.load_config()
+        journallist.write([self.journal])
+        before = self.path.read_bytes(), self.csv.read_bytes()
+        for invalid in (None, {}, [None], [{"name": "Missing id"}]):
+            response = self.client.post("/api/config", json={"journals": invalid})
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(before, (self.path.read_bytes(), self.csv.read_bytes()))
+        for malformed in ("[]", '{"new_days":'):
+            self.path.write_text(malformed, encoding="utf-8")
+            self.assertEqual(self.client.post("/api/config", json=self.changes).status_code, 500)
+            self.assertEqual(self.path.read_text(encoding="utf-8"), malformed)
+            self.assertEqual(self.csv.read_bytes(), before[1])
+
+    def test_legacy_journals_migrate_before_config_update(self):
+        app.save_config({"journals": [self.journal]})
+        response = self.client.post("/api/config", json={"digest_top_n": 3})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(journallist.read(), [dict(self.journal, mode="all")])
+        self.assertNotIn("journals", config_file.read(self.path))

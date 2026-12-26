@@ -1,5 +1,6 @@
 # secrets and personal settings: never commit
 config.json
+.config.json.*.tmp
 
 # your own data: database, seeds, votes, journal choices, logs
 data/

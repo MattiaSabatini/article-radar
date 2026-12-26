@@ -599,6 +599,7 @@ async function loadInfo() {
   const mine = ++infoSeq;
   const i = await api("/api/info");
   if (mine !== infoSeq) return;
+  if (i.error) { banner(i.error, true); return; }
   window.firstUse = !i.seeds && !i.liked;  // nothing to learn from yet: show how to start
   window.setupShown = !!i.setup;            // first start: the welcome page replaces the list until Start
   if (window.setupShown && !window.setupFilled) {
@@ -1213,15 +1214,30 @@ $("jfilter").onchange = () => load();
 $("sort").onchange = () => load();
 $("update").onclick = async () => { await api("/api/update", {}); startPolling(); };
 $("backfill").onclick = async () => {
-  await save(true); await api("/api/backfill", {months: parseInt($("months").value, 10)}); startPolling();
+  if (!await save(true)) return;
+  await api("/api/backfill", {months: parseInt($("months").value, 10)}); startPolling();
 };
 $("addSeed").onclick = async () => {
   const r = await api("/api/seed", {text: $("seedText").value});
   if (r.error) { banner(r.error, true); return; }
   $("seedText").value = ""; startPolling();
 };
+async function saveSettings(url, data) {
+  let result;
+  try {
+    result = await api(url, data);
+  } catch {
+    result = {error: "Could not confirm the save. Check the connection and try again."};
+  }
+  if (!result.error) return result;
+  banner(result.error, true);
+  $("banner").scrollIntoView({block: "center"});
+  return null;
+}
+
 async function save(quiet) {
-  cfg = await api("/api/config", {  // the answer includes the journal list as saved in journals.csv
+  if (!cfg) { banner("Wait for settings to load before saving.", true); return false; }
+  const saved = await saveSettings("/api/config", {
     categories: $("cats").value.split(","), journals: cfg.journals,
     openalex_api_key: $("okey").value, hide_below_score: $("hideBelow").value, new_days: $("newDays").value,
     auto_fetch_time: $("autoTime").value || "08:00", fetch_on_start: $("fetchOnStart").checked,
@@ -1231,13 +1247,16 @@ async function save(quiet) {
     smtp_host: $("smtpHost").value, smtp_port: $("smtpPort").value, smtp_security: $("smtpSec").value,
     smtp_user: $("smtpUser").value, smtp_password: $("smtpPass").value,
     telegram_token: $("tgToken").value, telegram_chat_id: $("tgChat").value});
+  if (!saved) return false;  // leave the form and unsaved journal changes intact
+  cfg = saved;
   renderJournals();
   if (!quiet) { banner("Settings saved", false); load(); }
+  return true;
 }
 $("saveCfg").onclick = () => save(false);
 $("digTest").onclick = async () => {
+  if (!await save(true)) return;
   $("digInfo").textContent = "Sending…"; $("digTest").disabled = true;
-  await save(true);  // the test uses the settings as saved
   const r = await api("/api/digest/test", {});
   $("digInfo").textContent = r.error ? "Error: " + r.error : r.message;
   $("digTest").disabled = false;
@@ -1262,7 +1281,7 @@ async function loadSchedule() {
     : s.task_installed ? "The daily task is installed." : "The daily task is not installed.";
 }
 async function taskAction(action) {
-  await save(true);  // the task uses the time currently in the box
+  if (!await save(true)) return;  // the task uses the time currently in the box
   const r = await api("/api/schedule/task", {action});
   banner(r.error ? "Could not change the daily task. " + r.error : r.message, !!r.error);  // shown at the top, hard to miss
   $("taskInfo").textContent = r.error ? "Error: " + r.error : r.message;
@@ -1271,7 +1290,7 @@ async function taskAction(action) {
 $("taskInstall").onclick = () => taskAction("install");
 $("taskRemove").onclick = () => taskAction("remove");
 $("okeycheck").onclick = async () => {
-  await save(true);  // use the key currently typed in the box
+  if (!await save(true)) return;  // use the key currently typed in the box
   const b = await api("/api/openalex/budget");
   $("okeyinfo").textContent = b.error ? b.error
     : `${b.key ? "Key in use" : "No key (basic budget)"}: ${Number(b.remaining)} of ` +
@@ -1279,6 +1298,8 @@ $("okeycheck").onclick = async () => {
 };
 $("jreload").onclick = async () => {
   const i = await api("/api/info");
+  if (i.error) { banner(i.error, true); return; }
+  if (!cfg) cfg = i.config;
   cfg.journals = i.journals; renderJournals(); banner("Journal list reloaded from the file", false);
 };
 $("jq").onkeydown = (e) => { if (e.key === "Enter") searchJournal(); };
@@ -1315,10 +1336,11 @@ async function loadDesktop() {
 }
 $("setupStart").onclick = async () => {
   $("setupStart").disabled = true;
-  const r = await api("/api/setup", {
+  const r = await saveSettings("/api/setup", {
     categories: $("setupCats").value, seeds: $("setupSeeds").value,
     daily: $("setupDaily").checked, auto_fetch_time: $("setupTime").value || "12:00",
     fetch_on_start: $("setupOnStart").checked, desktop: $("setupDesktop").checked});
+  if (!r) { $("setupStart").disabled = false; return; }
   window.setupShown = false; $("setup").hidden = true; $("list").hidden = false;
   window.autoShown = false; cfg = null;  // Settings shows the values just chosen
   if (r.message) banner("Ready: " + r.message + ".", false);

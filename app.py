@@ -1,4 +1,5 @@
 """Article Radar: local server with a web interface. Start with: python app.py"""
+import csv
 import json
 import os
 import re
@@ -15,6 +16,7 @@ from urllib.parse import quote, urlsplit
 
 from flask import Flask, Response, jsonify, render_template, request
 
+import config_file
 import db
 import digest
 import feedback
@@ -71,22 +73,32 @@ status_lock = threading.Lock()
 
 
 def load_config() -> dict:
-    if not CONFIG_PATH.exists():
-        CONFIG_PATH.write_text(json.dumps(DEFAULT_CONFIG, indent=2), encoding="utf-8")
-    cfg = {**DEFAULT_CONFIG, **json.loads(CONFIG_PATH.read_text(encoding="utf-8"))}
+    with config_file.lock:
+        if not CONFIG_PATH.exists():
+            save_config(DEFAULT_CONFIG)
+        cfg = {**DEFAULT_CONFIG, **config_file.read(CONFIG_PATH)}
     journals.configure(cfg["openalex_api_key"])
     return cfg
 
 
-def save_config(cfg: dict) -> None:
-    CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+def save_config(cfg: dict, journal_rows=None) -> None:
+    companion = None if journal_rows is None else (journallist.FILE, journallist.encode(journal_rows))
+    config_file.write(CONFIG_PATH, cfg, companion)
 
 
 def get_journals() -> list[dict]:
     """The journal list lives in data/journals.csv (hand-editable), not in config.json."""
     # first run: use journals saved by an earlier version in config.json, else the defaults
-    old = json.loads(CONFIG_PATH.read_text(encoding="utf-8")).get("journals") if CONFIG_PATH.exists() else None
-    return journallist.load(old or DEFAULT_JOURNALS)
+    with config_file.lock:
+        old = None
+        if not journallist.FILE.exists() and CONFIG_PATH.exists():
+            old = config_file.read(CONFIG_PATH).get("journals")
+        return journallist.load(old or DEFAULT_JOURNALS)
+
+
+def settings_error():
+    return jsonify(error="Could not save settings. Close any open settings or journal files, "
+                         "check write access and disk space, then try again."), 500
 
 
 def say(msg: str) -> None:
@@ -170,10 +182,11 @@ def fetch_journal_papers(cfg: dict, days: int, mark_new: bool = True, extra: int
                 j["name"], j["id"], changed = found["name"], found["id"], True
             else:
                 failed.append(f"{j['name']} (not found)")
-    if changed:
-        journallist.write(all_journals)
-    if ensure_lookbacks(all_journals, cfg["contact_email"]):
-        journallist.write(all_journals)
+    if ensure_lookbacks(all_journals, cfg["contact_email"]) or changed:
+        try:
+            journallist.write(all_journals)
+        except PermissionError:
+            pass  # Keep fetching if Excel has the list open. Retry on the next download.
     enabled = [j for j in all_journals if j["enabled"] and journallist.is_resolved(j["id"])]
     for k, src in enumerate(enabled, 1):
         say(f"Journals {k}/{len(enabled)}: {src['name']}…")
@@ -559,7 +572,10 @@ def setup():
     """The welcome page: the author's settings are filled in, you confirm or change them. Only here, with your
     yes, the app installs the daily task and puts the icon on the desktop; then it adds the seeds and fetches."""
     data = request.get_json()
-    cfg = load_config()
+    try:
+        cfg = load_config()
+    except (OSError, ValueError):
+        return settings_error()
     cats = [c.strip() for c in str(data.get("categories", "")).split(",") if c.strip()]
     if cats:
         cfg["categories"] = cats
@@ -568,7 +584,10 @@ def setup():
         cfg["auto_fetch_time"] = f"{parsed[0]:02d}:{parsed[1]:02d}"
     cfg["fetch_on_start"] = bool(data.get("fetch_on_start", True))
     cfg["setup_done"] = True
-    save_config(cfg)
+    try:
+        save_config(cfg)
+    except (OSError, ValueError):
+        return settings_error()
     notes = []
     if data.get("daily"):
         try:
@@ -630,8 +649,13 @@ def info():
         neg = c.execute("SELECT COUNT(*) FROM votes WHERE label=-1").fetchone()[0]
         seeds = c.execute("SELECT COUNT(*) FROM seeds").fetchone()[0]
         names = [r[0] for r in c.execute("SELECT DISTINCT journal FROM papers WHERE journal IS NOT NULL ORDER BY journal")]
+    try:
+        with config_file.lock:
+            cfg, journal_rows = load_config(), get_journals()
+    except (OSError, ValueError, csv.Error):
+        return jsonify(error="Cannot read config.json or journals.csv. Check the files and reload the page."), 500
     return jsonify(papers=n, journal_papers=n_j, liked=pos, disliked=neg, seeds=seeds, mode=mode,
-                   setup=needs_setup(load_config()), config=load_config(), journal_names=names, journals=get_journals(),
+                   setup=needs_setup(cfg), config=cfg, journal_names=names, journals=journal_rows,
                    journals_file=str(journallist.FILE),
                    seeds_file=str(feedback.SEEDS.file), feedback_file=str(feedback.FEEDBACK.file))
 
@@ -1118,6 +1142,20 @@ def backups():
 @app.route("/api/config", methods=["POST"])
 def set_config():
     data = request.get_json()
+    if not isinstance(data, dict):
+        return jsonify(error="Expected settings."), 400
+    if "journals" in data and (not isinstance(data["journals"], list) or not all(
+            isinstance(j, dict) and isinstance(j.get("name"), str) and j["name"].strip()
+            and isinstance(j.get("id"), str) for j in data["journals"])):
+        return jsonify(error="Check the journal list and try again."), 400
+    try:
+        with config_file.lock:
+            return _save_settings(data)
+    except (OSError, ValueError, csv.Error):
+        return settings_error()
+
+
+def _save_settings(data):
     cfg = load_config()
     cats = [c.strip() for c in data.get("categories", []) if c.strip()]
     if cats:
@@ -1148,13 +1186,16 @@ def set_config():
     parsed = scheduler.parse_time(data.get("auto_fetch_time"))
     if parsed:
         cfg["auto_fetch_time"] = f"{parsed[0]:02d}:{parsed[1]:02d}"
-    cfg.pop("journals", None)  # the list lives in journals.csv
-    save_config(cfg)
+    journal_rows = None
     if "journals" in data:
-        journallist.write([
+        journal_rows = [
             {"name": str(j["name"]), "id": str(j["id"]), "enabled": bool(j.get("enabled", True)), "days": j.get("days")}
-            for j in data["journals"] if j.get("name")
-        ])
+            for j in data["journals"]
+        ]
+    else:
+        get_journals()  # migrate a legacy list before removing it from config.json
+    cfg.pop("journals", None)
+    save_config(cfg, journal_rows)
     return jsonify({**cfg, "journals": get_journals()})
 
 

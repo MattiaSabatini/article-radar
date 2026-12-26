@@ -14,8 +14,10 @@ Clear the cell to measure it again, or type a number to set it yourself.
 from __future__ import annotations
 
 import csv
+import io
 import re
 
+import config_file
 import db
 
 FILE = db.DB_PATH.parent / "journals.csv"
@@ -32,16 +34,17 @@ def clean_days(value) -> int | None:
     return min(MAX_DAYS, n) if n >= 1 else None
 
 
+def encode(journals: list[dict]) -> bytes:
+    stream = io.StringIO(newline="")
+    w = csv.writer(stream)
+    w.writerow(["enabled", "name", "id", "days"])
+    w.writerows([1 if j.get("enabled", True) else 0, j["name"], j.get("id", ""), clean_days(j.get("days")) or ""]
+                for j in journals)
+    return stream.getvalue().encode("utf-8-sig")
+
+
 def write(journals: list[dict]) -> None:
-    FILE.parent.mkdir(exist_ok=True)
-    try:
-        with open(FILE, "w", newline="", encoding="utf-8-sig") as f:
-            w = csv.writer(f)
-            w.writerow(["enabled", "name", "id", "days"])
-            w.writerows([1 if j.get("enabled", True) else 0, j["name"], j.get("id", ""), clean_days(j.get("days")) or ""]
-                        for j in journals)
-    except PermissionError:
-        pass  # file open in another program: the next save will retry
+    config_file.replace(FILE, encode(journals))
 
 
 def read() -> list[dict]:
@@ -62,12 +65,10 @@ def read() -> list[dict]:
 
 def load(defaults: list[dict]) -> list[dict]:
     """The current list. Creates the file from `defaults` the first time."""
-    if not FILE.exists():
-        write(defaults)
-    try:
+    with config_file.lock:
+        if not FILE.exists():
+            write(defaults)
         return read()
-    except (OSError, UnicodeDecodeError, csv.Error):
-        return []  # file being edited right now
 
 
 def is_resolved(jid: str) -> bool:
