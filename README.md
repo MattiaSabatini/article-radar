@@ -72,10 +72,10 @@ Next time, open the app from the desktop icon (on Linux also from the applicatio
 - **Fetch new** downloads the latest papers. The progress bar stops at 99% until the server confirms
   completion, then the results replace it. If the connection drops, the page retries the status check
   every three seconds. Checking progress never starts another download.
-- Each tab remembers its sort order until you reload or close the page. **Liked** and **Discarded**
-  start with your most recent votes and **Read later** with your most recent saves. These three tabs
-  also offer **Newest publication first** and **Oldest publication first**. Ties keep the usual vote
-  or save order. Undated papers appear last. The other lists start with **Best match first**.
+- Each tab remembers its sort order until you reload or close the page. **Read later** starts with
+  your most recent saves. All other tabs start with **Best match first**. In **Liked**, **Discarded**
+  and **Read later**, choose **Newest publication first** or **Oldest publication first** to sort
+  by publication date. Undated papers appear last in either direction.
 - Search highlights the exact phrase in titles, abstracts and author names in the open tab.
   Characters such as `%` and `_` are literal. When the abstract matches, its preview shows the
   first match in context. **Show all** reveals the full abstract with all matches highlighted.

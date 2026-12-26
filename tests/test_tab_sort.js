@@ -48,11 +48,13 @@ async function test() {
   for (const [tab, choice] of Object.entries(choices)) {
     tabs[tab].onclick();
     await tick();
-    const history = ["liked", "disliked", "saved"].includes(tab);
-    assert.equal(request.sort, history ? "date" : "score");
-    assert(published.every(o => o.hidden === !history && o.disabled === !history));
-    assert.equal(sort.querySelector('[value="date"]').textContent,
-      tab === "saved" ? "Recently saved" : history ? "Recently voted" : "Newest first");
+    const saved = tab === "saved", voted = tab === "liked" || tab === "disliked";
+    assert.equal(request.sort, saved ? "date" : "score");
+    const visible = options.filter(o => !o.hidden && !o.disabled).map(o => o.textContent);
+    const expected = saved ? ["Recently saved", "First saved"] : voted ? [] : ["Newest first", "Oldest first"];
+    if (voted || saved) expected.push("Newest publication first", "Oldest publication first");
+    assert.deepEqual(visible, [...expected, "Best match first", "Worst match first"]);
+    assert(options.every(o => o.hidden === o.disabled));
     sort.value = choice;
     sort.onchange();
     await tick();

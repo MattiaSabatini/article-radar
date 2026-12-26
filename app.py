@@ -850,8 +850,8 @@ def papers():
     """The list of one tab. `sort` and `journal` (the source filter) apply to every tab.
 
     `sort`: "date" (newest first), "date_asc" (oldest first), "score" (best match first) or "score_asc"
-    (worst match first). "date" is each tab's own newest-first order: New by publication date, Liked and Discarded by
-    when you voted, Read later by save order, Seeds by when they were added. Liked, Discarded and Read later also
+    (worst match first). Date order uses publication dates except in Read later (save order)
+    and Seeds (when they were added). Liked, Discarded and Read later also
     accept "published" (newest publication first) and "published_asc" (oldest first).
     New and Unvoted are papers not voted on yet. New shows papers that reached the radar in the
     last `new_days` days and meet the match threshold. Unvoted holds the rest.
@@ -873,6 +873,9 @@ def papers():
     query = request.args.get("q", "").strip()
     if sort not in SORTS and not (view in ("liked", "disliked", "saved") and sort in PUBLICATION_SORTS):
         sort = "date"
+    if view in ("liked", "disliked"):
+        # Older clients may still send the generic date keys for these tabs.
+        sort = {"date": "published", "date_asc": "published_asc"}.get(sort, sort)
     key = (view, sort, journal, query)
     token = request.args.get("snapshot")
     if token is not None:
@@ -927,7 +930,7 @@ def papers():
                 offset = 0
             arrange(ids, sort, lambda pid: round(scores.get(pid, 0.0), 1))
 
-        elif view == "liked":  # date order = most recently voted first
+        elif view == "liked":
             rows = c.execute(
                 f"SELECT {COLS} FROM papers p JOIN votes v ON v.paper_id=p.id "
                 "WHERE v.label=1" + src_sql + history_order(view, sort), src_params,

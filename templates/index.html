@@ -525,8 +525,8 @@
 
 <script>
 let view = "new";
-// Page-local choices. The date order in these lists is the time of the vote or save.
-const sortByTab = {liked: "date", disliked: "date", saved: "date"};
+// Each tab starts with best match first, except Read later, which starts with recent saves.
+const sortByTab = {saved: "date"};
 let cfg = null;           // config as loaded from the server (journals list is edited in place)
 let paging = null, listInUse = false;
 let writeSeq = 0;  // detect changes that overlap a page request
@@ -1267,8 +1267,10 @@ function showView(name) {
   if (!settings) {
     const sort = $("sort");
     const voted = view === "liked" || view === "disliked";
-    sort.querySelector('[value="date"]').textContent = view === "saved" ? "Recently saved" : voted ? "Recently voted" : "Newest first";
-    sort.querySelector('[value="date_asc"]').textContent = view === "saved" ? "First saved" : voted ? "First voted" : "Oldest first";
+    const newest = sort.querySelector('[value="date"]'), oldest = sort.querySelector('[value="date_asc"]');
+    newest.textContent = view === "saved" ? "Recently saved" : "Newest first";
+    oldest.textContent = view === "saved" ? "First saved" : "Oldest first";
+    for (const option of [newest, oldest]) option.hidden = option.disabled = voted;
     for (const option of sort.querySelectorAll(".publicationOrder")) {
       option.hidden = option.disabled = !voted && view !== "saved";
     }

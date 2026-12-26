@@ -49,14 +49,15 @@ class DiscardedTests(unittest.TestCase):
         return [p["id"] for p in page["papers"]]
 
     def test_all_orders_and_boundaries(self):
-        for sort in ("date", "date_asc", "score", "score_asc"):
+        for sort in ("published", "published_asc", "score", "score_asc"):
             with self.subTest(sort=sort), patch.object(app, "pack", wraps=app.pack) as pack:
                 pages = [self.page(sort=sort, offset=i) for i in (0, 200, 400, 600)]
                 self.assertEqual([len(call.args[0]) for call in pack.call_args_list], [200, 200, 5, 0])
                 self.assertEqual([p["has_more"] for p in pages], [True, True, False, False])
                 self.assertTrue(all(p["total"] == 405 for p in pages))
                 expected = list(map(str, range(405)))
-                if sort in ("date_asc", "score"):
+                # All publication dates are equal, so both directions keep the same tie order.
+                if sort == "score":
                     expected.reverse()
                 self.assertEqual([pid for p in pages for pid in self.ids(p)], expected)
         for invalid in ("-10", "bad"):

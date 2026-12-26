@@ -142,8 +142,10 @@ class PaginationTests(unittest.TestCase):
                 if view == "disliked":
                     with db.db() as c:
                         c.execute("UPDATE votes SET label=-1")
+                date_orders = ("640231", "132046") if view == "saved" else ("023164", "123064")
                 for sort, expected in [("published", "023164"), ("published_asc", "123064"),
-                                       ("date", "640231"), ("date_asc", "132046"), ("score", "012346")]:
+                                       ("date", date_orders[0]), ("date_asc", date_orders[1]),
+                                       ("score", "012346"), ("score_asc", "643210")]:
                     with self.subTest(view=view, sort=sort):
                         self.assertEqual(self.ids(self.page(view=view, sort=sort)), list(expected))
                 filtered = self.page(view=view, sort="published_asc", q="space", journal="A")
