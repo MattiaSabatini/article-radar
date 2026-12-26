@@ -125,8 +125,12 @@ Before the classifier is active, for a single paper, or when all eligible papers
 The radar keeps running on this PC and the phone opens its page through **Tailscale**, a free private network that
 links only your own devices (nothing is opened to the internet).
 1. Settings > Phone: tick **Keep Article Radar running in the background**. It then starts when you sign in, with an
-   orange radar icon next to the clock (click: open; right click: Fetch new now, Quit), and it does not quit when you
-   close the browser. No administrator rights needed. (On Linux the icon needs a system tray: on GNOME, the
+   orange radar icon next to the clock and keeps running when you close the browser.
+   **Open Article Radar** opens the page. Use **Fetch new** on the page to download papers manually.
+   Right-click the icon and choose **Restart** to load updated code. It waits for the current in-app
+   download and pending saves, then starts the app again with the same startup settings. Refresh any
+   open tabs to see changes to the page. **Quit** stops the app until you open it or sign in again.
+   No administrator rights needed. (On Linux the icon needs a system tray: on GNOME, the
    *AppIndicator* extension; without it the server runs all the same.)
    The icon turns **red** while something needs a look: the last download failed, the last automatic fetch wrote an
    error in `data/auto_fetch.log`, or arXiv denied access for a while (HTTP 403). Hover over it to read what; it is

@@ -30,6 +30,7 @@ import journals
 import local_backup
 import phone
 import pipeline
+import radar_server
 import rank
 import scheduler
 import shortcut
@@ -1359,6 +1360,8 @@ def start_up(cfg: dict) -> bool:
 
 def tray_text() -> str:
     """Tooltip of the tray icon: that it is on, what it is doing, when it last fetched."""
+    if radar_server.restart_requested.is_set():
+        return "Article Radar: restart pending, waiting for current work to finish"
     if status["running"]:
         return f"Article Radar: on, {status['message']}"
     last = scheduler.last_run()
@@ -1389,9 +1392,8 @@ def tray_problem() -> "str | None":
 
 
 def show_tray() -> bool:
-    """The radar icon next to the clock: click to open, right click for Fetch new now / Quit. Orange, red while
-    tray_problem() finds something."""
-    return tray.start(f"http://127.0.0.1:{phone.PORT}", fetch_now=lambda: start_job(run_update_locked),
+    """Keep the restart command local to the tray menu."""
+    return tray.start(f"http://127.0.0.1:{phone.PORT}", restart=radar_server.restart_requested.set,
                       describe=tray_text, problem=tray_problem)
 
 
@@ -1406,9 +1408,10 @@ if __name__ == "__main__":
     # --server: started at sign-in for the phone (Settings > Phone, or install_server_autostart.bat): no browser
     # window, and it never quits when a page is closed. Without it: the usual app, opened from run.bat.
     server = "--server" in sys.argv
+    open_browser = not server and "--no-browser" not in sys.argv
     url = f"http://127.0.0.1:{phone.PORT}"
     if already_running():  # the server is on: just show it
-        if not server:
+        if open_browser:
             webbrowser.open(url)
             print(f"Article Radar is already running at {url}: opened it in the browser.")
         sys.exit(0)
@@ -1418,8 +1421,12 @@ if __name__ == "__main__":
     threading.Thread(target=rename_from_arxiv_radar, daemon=True).start()
     if not server:
         threading.Thread(target=idle_watcher, daemon=True).start()  # quits when the browser window is closed
+    if open_browser:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     if server or phone.autostart_installed():  # opened from run.bat in server mode: it stays on, so the icon too
         show_tray()
     print(f"Article Radar running at {url}" + (" (server mode)" if server else "  (press Ctrl+C to quit)"))
-    app.run(host="127.0.0.1", port=phone.PORT, debug=False, threaded=True)
+    try:
+        radar_server.serve(app, phone.PORT, status)
+    finally:
+        tray.stop()
