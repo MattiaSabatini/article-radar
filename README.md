@@ -231,6 +231,10 @@ Saving other settings or starting **Backfill** keeps changes made to the list on
 and shows the latest saved list. If you edit the list on two devices, the last saved list wins.
 Use **Reload from file** before editing to pick up changes made elsewhere.
 
+You can edit journals during a download. The current download finishes with the list it started
+with. Article Radar saves OpenAlex IDs and look-back days only for journals whose entries are
+still unchanged. The next download uses your updated list.
+
 Article Radar checks the form before saving. It writes and syncs each new file beside its destination.
 When both files change, it prepares a rollback copy of the previous journal list before replacing
 either file. If replacing `config.json` fails, it restores `data/journals.csv`. Each replacement is

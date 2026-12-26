@@ -16,9 +16,11 @@ from __future__ import annotations
 import csv
 import io
 import re
+from contextlib import contextmanager
 
 import config_file
 import db
+import scheduler
 
 FILE = db.DB_PATH.parent / "journals.csv"
 _OFF = {"0", "false", "no", "n", "off", "x"}
@@ -43,8 +45,36 @@ def encode(journals: list[dict]) -> bytes:
     return stream.getvalue().encode("utf-8-sig")
 
 
+@contextmanager
+def editing():
+    """Keep the same lock order for settings, first use and scheduled downloads."""
+    with config_file.lock, scheduler.journals_lock():
+        yield
+
+
 def write(journals: list[dict]) -> None:
-    config_file.replace(FILE, encode(journals))
+    with editing():
+        config_file.replace(FILE, encode(journals))
+
+
+def save_lookups(original: list[dict], updated: list[dict]) -> None:
+    """Apply OpenAlex results only to rows the user has left unchanged."""
+    with editing():
+        content = FILE.read_bytes()
+        current = decode(content)
+        if current == original:
+            merged = updated
+        else:
+            # Leave a concurrent spreadsheet edit with custom formatting intact.
+            if encode(current) != content:
+                return
+            merged = current.copy()
+            for old, new in zip(original, updated):
+                # Row positions may have changed. Defer ambiguous duplicates to the next fetch.
+                if old != new and original.count(old) == 1 and current.count(old) == 1:
+                    merged[current.index(old)] = new
+        if merged != current:
+            config_file.replace(FILE, encode(merged), expected=content)
 
 
 def read() -> list[dict]:
@@ -71,7 +101,9 @@ def load(defaults: list[dict]) -> list[dict]:
     """The current list. Creates the file from `defaults` the first time."""
     with config_file.lock:
         if not FILE.exists():
-            write(defaults)
+            with editing():
+                if not FILE.exists():  # a concurrent first save may have won the lock
+                    config_file.replace(FILE, encode(defaults))
         return read()
 
 

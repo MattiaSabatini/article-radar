@@ -28,8 +28,8 @@ CRON_MARK = "# Article Radar daily fetch"  # ends our lines in the crontab, so w
 
 
 @contextmanager
-def _try_lock(name: str):
-    """Try once. Never unlink the file: all contenders must lock the same file."""
+def _file_lock(name: str, *, wait: bool = False):
+    """Never unlink the file. All contenders must lock the same file."""
     path = db.DB_PATH.parent / name
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as handle:
@@ -39,12 +39,12 @@ def _try_lock(name: str):
             if WINDOWS:
                 import msvcrt
                 # Byte zero can be locked even on an empty file.
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                msvcrt.locking(fd, msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
             else:
                 import fcntl
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
-            if exc.errno not in (errno.EACCES, errno.EAGAIN):
+            if wait or exc.errno not in (errno.EACCES, errno.EAGAIN):
                 raise
             yield False
             return
@@ -59,12 +59,17 @@ def _try_lock(name: str):
 
 def download_lock():
     """Shared by the web app, scheduler and profile restore."""
-    return _try_lock("download.lock")
+    return _file_lock("download.lock")
 
 
 def abstracts_lock():
     """The slow background search has its own slot so it cannot block a daily fetch."""
-    return _try_lock("abstracts.lock")
+    return _file_lock("abstracts.lock")
+
+
+def journals_lock():
+    """Serialize brief CSV updates across the web app and scheduled fetches."""
+    return _file_lock("journals.lock", wait=True)
 
 
 def _state_file() -> Path:

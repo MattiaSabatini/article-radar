@@ -96,7 +96,8 @@ def save_config(cfg: dict, journal_rows=None):
         return None
     content = journallist.encode(journal_rows)
     rows = journallist.decode(content)  # prepare the response before either file changes
-    config_file.write(CONFIG_PATH, cfg, (journallist.FILE, content))
+    with journallist.editing():
+        config_file.write(CONFIG_PATH, cfg, (journallist.FILE, content))
     return rows
 
 
@@ -225,7 +226,8 @@ def fetch_journal_papers(cfg: dict, days: int, mark_new: bool = True, extra: int
     `days` is the general look-back; a journal with its own "days" in journals.csv looks back at least that
     far, plus `extra` days (the days missed since the last download that worked).
     """
-    all_journals = get_journals()
+    original = get_journals()
+    all_journals = [row.copy() for row in original]
     new, failed, checked = 0, [], 0
     # rows added by hand with only a name (or an ISSN): look up their OpenAlex id once
     changed = False
@@ -246,9 +248,9 @@ def fetch_journal_papers(cfg: dict, days: int, mark_new: bool = True, extra: int
                 failed.append(f"{j['name']} (not found)")
     if ensure_lookbacks(all_journals, cfg["contact_email"]) or changed:
         try:
-            journallist.write(all_journals)
-        except PermissionError:
-            pass  # Keep fetching if Excel has the list open. Retry on the next download.
+            journallist.save_lookups(original, all_journals)
+        except (PermissionError, FileNotFoundError, UnicodeDecodeError, csv.Error):
+            pass  # The file may be open in Excel or being edited. Retry on the next download.
     enabled = [j for j in all_journals if j["enabled"] and journallist.is_resolved(j["id"])]
     for k, src in enumerate(enabled, 1):
         say(f"Journals {k}/{len(enabled)}: {src['name']}…")

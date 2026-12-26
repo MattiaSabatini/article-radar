@@ -47,9 +47,12 @@ def _publish(temp: Path, path: Path) -> None:
                 os.close(directory)
 
 
-def replace(path: Path, content: bytes) -> None:
+def replace(path: Path, content: bytes, *, expected: bytes | None = None) -> None:
     path = path.resolve()  # preserve symlinks to hand-maintained files
     with lock, _staged(path, content) as temp:
+        # A spreadsheet editor doesn't participate in the app's journal lock.
+        if expected is not None and path.read_bytes() != expected:
+            return
         _publish(temp, path)
 
 
