@@ -95,3 +95,50 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(journallist.read(), [dict(self.journal, mode="all")])
         self.assertNotIn("journals", config_file.read(self.path))
+
+    def test_bad_field_does_not_save_other_changes_or_create_a_profile(self):
+        for invalid in ({"categories": [None]}, {"categories": "math.AG"}, {"days_back": []},
+                        {"journals_days_back": -1}, {"digest_top_n": 101}, {"new_days": 1.5},
+                        {"smtp_port": True}, {"smtp_security": "other"}, {"smtp_password": []},
+                        {"email_enabled": "false"}, {"auto_fetch_time": "25:00"},
+                        {"journals": [dict(self.journal, days=366)]},
+                        {"journals": [dict(self.journal, enabled="no")]}):
+            with self.subTest(invalid=invalid):
+                result = self.client.post("/api/config", json={**self.changes, **invalid})
+                self.assertEqual(result.status_code, 400)
+                self.assertIn("error", result.get_json())
+        for endpoint in ("/api/config", "/api/setup"):
+            result = self.client.post(endpoint, data="{", content_type="application/json")
+            self.assertEqual(result.status_code, 400)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_invalid_setup_is_retryable_before_any_side_effects(self):
+        body = {"categories": "math.AG, cs.LG", "auto_fetch_time": "8:05", "daily": True}
+        for invalid in ({"daily": "false"}, {"categories": []}, {"seeds": {}}, {"auto_fetch_time": "bad"}):
+            response = self.client.post("/api/setup", json={**body, **invalid})
+            self.assertEqual(response.status_code, 400)
+        self.assertFalse(self.path.exists())
+        self.task.assert_not_called()
+        self.job.assert_not_called()
+        with patch.object(app.scheduler, "task_installed", return_value=False):
+            self.assertEqual(self.client.post("/api/setup", json=body).status_code, 200)
+        self.assertEqual(app.load_config()["categories"], ["math.AG", "cs.LG"])
+        self.task.assert_called_once_with("08:05")
+        self.job.assert_called_once()
+
+    def test_failed_migration_rolls_back_a_new_csv(self):
+        app.save_config({"journals": [self.journal]})
+        before = self.path.read_bytes()
+        replace = os.replace
+
+        def blocked(source, destination):
+            if destination == self.path:
+                raise PermissionError()
+            return replace(source, destination)
+
+        with patch.object(os, "replace", side_effect=blocked):
+            response = self.client.post("/api/config", json={"new_days": 5})
+        self.assertEqual(response.status_code, 500)
+        self.assertFalse(self.csv.exists())
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(list(self.root.rglob("*.tmp")), [])

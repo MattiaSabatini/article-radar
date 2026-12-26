@@ -5,7 +5,7 @@ import json
 import os
 import tempfile
 import threading
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 
 # The web server and background jobs may save settings from different threads.
@@ -63,20 +63,24 @@ def write(path: Path, settings: dict, journals: tuple[Path, bytes] | None = None
     path = path.resolve()
     csv_path, csv_content = journals
     csv_path = csv_path.resolve()
+    if csv_path == path:
+        raise ValueError("Settings files must have distinct paths.")
     with lock, _staged(path, content) as pending:
         previous = csv_path.read_bytes() if csv_path.exists() else None
         if previous == csv_content:
             _publish(pending, path)
             return
-        # A journal list held open by Excel must not leave new settings behind.
-        replace(csv_path, csv_content)
-        try:
-            _publish(pending, path)
-        except OSError:
-            # Reverse the CSV update on a failed second rename. Respect external edits.
-            if csv_path.read_bytes() == csv_content:
-                if previous is None:
-                    csv_path.unlink()
-                else:
-                    replace(csv_path, previous)
-            raise
+        # Prepare the rollback copy before publishing so recovery needs no extra disk space.
+        rollback = _staged(csv_path, previous) if previous is not None else nullcontext()
+        with rollback as original:
+            replace(csv_path, csv_content)
+            try:
+                _publish(pending, path)
+            except BaseException:
+                # Reverse the CSV update on a failed second rename. Respect external edits.
+                if csv_path.exists() and csv_path.read_bytes() == csv_content:
+                    if original is None:
+                        csv_path.unlink()
+                    else:
+                        _publish(original, csv_path)
+                raise

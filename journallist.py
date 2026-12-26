@@ -48,7 +48,11 @@ def write(journals: list[dict]) -> None:
 
 
 def read() -> list[dict]:
-    lines = FILE.read_text(encoding="utf-8-sig").splitlines()
+    return decode(FILE.read_bytes())
+
+
+def decode(content: bytes) -> list[dict]:
+    lines = content.decode("utf-8-sig").splitlines()
     if not lines:
         return []
     delim = max(",;\t", key=lines[0].count)  # Excel in some locales saves with ';'

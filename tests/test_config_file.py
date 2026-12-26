@@ -87,6 +87,23 @@ class ConfigFileTests(unittest.TestCase):
         self.assertEqual(self.csv.read_bytes(), b"old")
         self.assert_clean()
 
+    def test_interrupt_during_config_publish_restores_csv_without_new_writes(self):
+        config_file.write(self.path, self.old, (self.csv, b"old"))
+        replace = os.replace
+
+        def interrupted(src, dst):
+            if dst == self.path:
+                self.assertEqual(self.csv.read_bytes(), b"new")
+                raise KeyboardInterrupt()
+            return replace(src, dst)
+
+        with patch.object(os, "replace", side_effect=interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                config_file.write(self.path, self.new, (self.csv, b"new"))
+        self.assertEqual(config_file.read(self.path), self.old)
+        self.assertEqual(self.csv.read_bytes(), b"old")
+        self.assert_clean()
+
     @unittest.skipUnless(os.name == "posix", "POSIX symlinks and permissions")
     def test_preserves_symlink_and_keeps_settings_private(self):
         target = self.root / "private" / "custom.json"

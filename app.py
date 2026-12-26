@@ -72,18 +72,26 @@ status = {"running": False, "message": "", "error": None, "progress": None, "ste
 status_lock = threading.Lock()
 
 
-def load_config() -> dict:
+def load_config(*, create=True) -> dict:
     with config_file.lock:
-        if not CONFIG_PATH.exists():
-            save_config(DEFAULT_CONFIG)
-        cfg = {**DEFAULT_CONFIG, **config_file.read(CONFIG_PATH)}
+        if CONFIG_PATH.exists():
+            cfg = {**DEFAULT_CONFIG, **config_file.read(CONFIG_PATH)}
+        else:
+            cfg = DEFAULT_CONFIG.copy()
+            if create:
+                save_config(cfg)
     journals.configure(cfg["openalex_api_key"])
     return cfg
 
 
-def save_config(cfg: dict, journal_rows=None) -> None:
-    companion = None if journal_rows is None else (journallist.FILE, journallist.encode(journal_rows))
-    config_file.write(CONFIG_PATH, cfg, companion)
+def save_config(cfg: dict, journal_rows=None):
+    if journal_rows is None:
+        config_file.write(CONFIG_PATH, cfg)
+        return None
+    content = journallist.encode(journal_rows)
+    rows = journallist.decode(content)  # prepare the response before either file changes
+    config_file.write(CONFIG_PATH, cfg, (journallist.FILE, content))
+    return rows
 
 
 def get_journals() -> list[dict]:
@@ -571,21 +579,16 @@ def needs_setup(cfg: dict) -> bool:
 def setup():
     """The welcome page: the author's settings are filled in, you confirm or change them. Only here, with your
     yes, the app installs the daily task and puts the icon on the desktop; then it adds the seeds and fetches."""
-    data = request.get_json()
+    data = request.get_json(silent=True)
     try:
-        cfg = load_config()
-    except (OSError, ValueError):
-        return settings_error()
-    cats = [c.strip() for c in str(data.get("categories", "")).split(",") if c.strip()]
-    if cats:
-        cfg["categories"] = cats
-    parsed = scheduler.parse_time(data.get("auto_fetch_time"))
-    if parsed:
-        cfg["auto_fetch_time"] = f"{parsed[0]:02d}:{parsed[1]:02d}"
-    cfg["fetch_on_start"] = bool(data.get("fetch_on_start", True))
-    cfg["setup_done"] = True
+        changes = settings_changes(data, setup=True)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    ids = fetch.parse_ids(data.get("seeds", ""))
     try:
-        save_config(cfg)
+        with config_file.lock:
+            cfg = {**load_config(create=False), **changes}
+            save_config(cfg)
     except (OSError, ValueError):
         return settings_error()
     notes = []
@@ -602,7 +605,6 @@ def setup():
             notes.append("icon added to the desktop")
         except Exception as e:
             notes.append(f"the desktop icon could not be made ({e})")
-    ids = fetch.parse_ids(str(data.get("seeds", "")))
     start_job(lambda: (job_seed(ids) if ids else None, job_update()))  # the first Fetch new, slow: it downloads the model
     return jsonify(message="; ".join(notes), seeds=len(ids))
 
@@ -1139,64 +1141,102 @@ def backups():
         return jsonify(error=f"Local backup error ({type(e).__name__}). Check the ZIP and close any open CSV files."), 400
 
 
-@app.route("/api/config", methods=["POST"])
-def set_config():
-    data = request.get_json()
+def settings_changes(data, *, setup=False):
+    """Validate the submitted fields before opening or migrating the profile."""
     if not isinstance(data, dict):
-        return jsonify(error="Expected settings."), 400
-    if "journals" in data and (not isinstance(data["journals"], list) or not all(
-            isinstance(j, dict) and isinstance(j.get("name"), str) and j["name"].strip()
-            and isinstance(j.get("id"), str) for j in data["journals"])):
-        return jsonify(error="Check the journal list and try again."), 400
-    try:
-        with config_file.lock:
-            return _save_settings(data)
-    except (OSError, ValueError, csv.Error):
-        return settings_error()
-
-
-def _save_settings(data):
-    cfg = load_config()
-    cats = [c.strip() for c in data.get("categories", []) if c.strip()]
-    if cats:
-        cfg["categories"] = cats
-    cfg["days_back"] = max(1, int(data.get("days_back", cfg["days_back"])))
-    cfg["journals_days_back"] = max(1, int(data.get("journals_days_back", cfg["journals_days_back"])))
-    if "openalex_api_key" in data:
-        cfg["openalex_api_key"] = str(data["openalex_api_key"]).strip()
-    if "digest_enabled" in data:
-        cfg["digest_enabled"] = bool(data["digest_enabled"])
-    if "fetch_on_start" in data:
-        cfg["fetch_on_start"] = bool(data["fetch_on_start"])
-    for key in ("email_enabled", "telegram_enabled"):
+        raise ValueError("Expected settings.")
+    changes = {}
+    if "categories" in data:
+        categories = data["categories"]
+        if setup and isinstance(categories, str):
+            categories = categories.split(",")
+        elif setup or not isinstance(categories, list) or not all(isinstance(c, str) for c in categories):
+            raise ValueError("Check the arXiv categories.")
+        cats = [c.strip() for c in categories if c.strip()]
+        if cats:
+            changes["categories"] = cats
+    if "auto_fetch_time" in data:
+        parsed = scheduler.parse_time(data["auto_fetch_time"])
+        if parsed is None:
+            raise ValueError("Enter a valid daily fetch time in HH:MM format.")
+        changes["auto_fetch_time"] = f"{parsed[0]:02d}:{parsed[1]:02d}"
+    flags = (("fetch_on_start", "daily", "desktop") if setup else
+             ("fetch_on_start", "digest_enabled", "email_enabled", "telegram_enabled"))
+    for key in flags:
         if key in data:
-            cfg[key] = bool(data[key])
-    for key, lo, hi in (("digest_every_days", 1, 365), ("digest_top_n", 1, 100), ("digest_min_score", 0, 100), ("hide_below_score", 0, 100), ("new_days", 1, 365), ("smtp_port", 1, 65535)):
+            if not isinstance(data[key], bool):
+                raise ValueError("Check the selected options and try again.")
+            if key not in ("daily", "desktop"):
+                changes[key] = data[key]
+    if setup:
+        if not isinstance(data.get("seeds", ""), str):
+            raise ValueError("Enter seed papers as text.")
+        changes.setdefault("fetch_on_start", True)
+        changes["setup_done"] = True
+        return changes
+
+    for key, label, lo, hi in (
+        ("days_back", "Days to search", 1, None),
+        ("journals_days_back", "Days to search for journals", 1, None),
+        ("digest_every_days", "Digest interval", 1, 365),
+        ("digest_top_n", "Digest size", 1, 100),
+        ("digest_min_score", "Minimum digest score", 0, 100),
+        ("hide_below_score", "Match threshold", 0, 100),
+        ("new_days", "Days in New", 1, 365),
+        ("smtp_port", "SMTP port", 1, 65535),
+    ):
         if key in data:
-            try:
-                cfg[key] = min(hi, max(lo, int(data[key])))
-            except (TypeError, ValueError):
-                pass  # keep the previous value
-    for key in ("email_to", "smtp_host", "smtp_user", "smtp_password",
+            value = str(data[key]).strip()
+            if not re.fullmatch(r"[0-9]+", value) or int(value) < lo or (hi and int(value) > hi):
+                bounds = f"from {lo} to {hi}" if hi else f"of at least {lo}"
+                raise ValueError(f"{label} must be a whole number {bounds}.")
+            changes[key] = int(value)
+    for key in ("openalex_api_key", "email_to", "smtp_host", "smtp_user", "smtp_password",
                 "telegram_token", "telegram_chat_id"):
         if key in data:
-            cfg[key] = str(data[key]).strip()
-    if data.get("smtp_security") in ("starttls", "ssl", "none"):
-        cfg["smtp_security"] = data["smtp_security"]
-    parsed = scheduler.parse_time(data.get("auto_fetch_time"))
-    if parsed:
-        cfg["auto_fetch_time"] = f"{parsed[0]:02d}:{parsed[1]:02d}"
-    journal_rows = None
+            if not isinstance(data[key], str):
+                raise ValueError("Check the OpenAlex and delivery settings. These fields must contain text.")
+            changes[key] = data[key].strip()
+    if "smtp_security" in data:
+        if data["smtp_security"] not in ("starttls", "ssl", "none"):
+            raise ValueError("Choose a valid SMTP security option.")
+        changes["smtp_security"] = data["smtp_security"]
     if "journals" in data:
-        journal_rows = [
-            {"name": str(j["name"]), "id": str(j["id"]), "enabled": bool(j.get("enabled", True)), "days": j.get("days")}
-            for j in data["journals"]
-        ]
-    else:
-        get_journals()  # migrate a legacy list before removing it from config.json
-    cfg.pop("journals", None)
-    save_config(cfg, journal_rows)
-    return jsonify({**cfg, "journals": get_journals()})
+        if not isinstance(data["journals"], list):
+            raise ValueError("Expected a list of journals.")
+        for number, row in enumerate(data["journals"], 1):
+            if (not isinstance(row, dict) or not isinstance(row.get("name"), str) or not row["name"].strip()
+                    or not isinstance(row.get("id"), str) or not isinstance(row.get("enabled", True), bool)):
+                raise ValueError(f"Check the name, ID and enabled option for journal {number}.")
+            days = row.get("days")
+            if days not in (None, "") and (not re.fullmatch(r"[0-9]+(?:\.0+)?", str(days).strip())
+                                           or not 1 <= float(days) <= journallist.MAX_DAYS):
+                raise ValueError(f"Journal {number} needs a whole number of days from 1 to {journallist.MAX_DAYS}.")
+    return changes
+
+
+@app.route("/api/config", methods=["POST"])
+def set_config():
+    data = request.get_json(silent=True)
+    try:
+        changes = settings_changes(data)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    try:
+        with config_file.lock:
+            cfg = {**load_config(create=False), **changes}
+            legacy = cfg.pop("journals", None)
+            rows = data.get("journals")
+            if rows is None and not journallist.FILE.exists():
+                rows = legacy or DEFAULT_JOURNALS  # migrate as part of this save
+            if rows is None:
+                saved = journallist.read()
+                save_config(cfg)
+            else:
+                saved = save_config(cfg, rows)
+            return jsonify({**cfg, "journals": saved})
+    except (OSError, ValueError, csv.Error):
+        return settings_error()
 
 
 def start_up(cfg: dict) -> bool:

@@ -193,11 +193,12 @@ Abstracts, embeddings, credentials and application settings are excluded.
 The older Windows script `backup_data.bat` still copies the three editable CSV files to `databackup/`.
 Those files alone omit bookmarks, vote dates and digest history.
 
-**Saving settings.** Article Radar writes each new file beside its destination and syncs it to disk
-before replacing the existing file. This protects both `config.json` and `data/journals.csv` from
-partial writes on Windows and Linux. Each file is replaced separately. An interruption between the
-two replacements can leave the new journal list alongside the previous settings. If a save fails,
-the form keeps your edits. Close any program holding the files open and try **Save settings** again.
+**Saving settings.** Article Radar checks the form before saving. It writes and syncs each new file
+beside its destination and prepares a rollback copy of the previous journal list before replacing
+either file. If replacing `config.json` fails, it restores `data/journals.csv`. Each replacement is
+atomic. A power loss between replacements can leave the new journal list alongside the previous
+settings. If a save fails, your edits stay in the form. Close any programs holding the files open,
+check disk space and permissions, then press **Save settings** again.
 
 `config.json` holds your settings, keys and passwords. It, temporary settings files and `data/`
 are in `.gitignore`. **Never commit them.**

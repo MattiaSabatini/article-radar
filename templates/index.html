@@ -622,13 +622,13 @@ async function loadInfo() {
     cfg = i.config; cfg.journals = i.journals; renderJournals();
   }
   window.latestJournals = i.journals;  // what journals.csv holds right now (for “Reload from file”)
-  if (!$("cats").matches(":focus")) $("cats").value = i.config.categories.join(", ");
-  if (!$("hideBelow").matches(":focus")) $("hideBelow").value = i.config.hide_below_score;
-  if (!$("newDays").matches(":focus")) $("newDays").value = i.config.new_days;
-  if (!$("okey").matches(":focus")) $("okey").value = i.config.openalex_api_key || "";
   if (!window.autoShown) {  // only once: later it may hold edits you have not saved yet
     window.autoShown = true;
     const c = i.config;
+    $("cats").value = c.categories.join(", ");
+    $("hideBelow").value = c.hide_below_score;
+    $("newDays").value = c.new_days;
+    $("okey").value = c.openalex_api_key || "";
     $("autoTime").value = c.auto_fetch_time; $("fetchOnStart").checked = !!c.fetch_on_start;
     $("emailOn").checked = c.email_enabled !== false; $("telegramOn").checked = c.telegram_enabled !== false;
     $("digEnabled").checked = c.digest_enabled; $("digEvery").value = c.digest_every_days; $("digTop").value = c.digest_top_n; $("digMin").value = c.digest_min_score;
@@ -1237,17 +1237,25 @@ async function saveSettings(url, data) {
 
 async function save(quiet) {
   if (!cfg) { banner("Wait for settings to load before saving.", true); return false; }
+  if ($("saveCfg").disabled) return false;
+  $("saveCfg").disabled = true;
+  const sentJournals = JSON.stringify(cfg.journals);
   const saved = await saveSettings("/api/config", {
     categories: $("cats").value.split(","), journals: cfg.journals,
     openalex_api_key: $("okey").value, hide_below_score: $("hideBelow").value, new_days: $("newDays").value,
-    auto_fetch_time: $("autoTime").value || "08:00", fetch_on_start: $("fetchOnStart").checked,
+    auto_fetch_time: $("autoTime").value, fetch_on_start: $("fetchOnStart").checked,
     digest_enabled: $("digEnabled").checked, digest_every_days: $("digEvery").value, digest_top_n: $("digTop").value, digest_min_score: $("digMin").value,
     email_enabled: $("emailOn").checked, telegram_enabled: $("telegramOn").checked,
     email_to: $("emailTo").value,
     smtp_host: $("smtpHost").value, smtp_port: $("smtpPort").value, smtp_security: $("smtpSec").value,
     smtp_user: $("smtpUser").value, smtp_password: $("smtpPass").value,
     telegram_token: $("tgToken").value, telegram_chat_id: $("tgChat").value});
+  $("saveCfg").disabled = false;
   if (!saved) return false;  // leave the form and unsaved journal changes intact
+  if (sentJournals !== JSON.stringify(cfg.journals)) {
+    banner("The journal list changed while saving. Press Save settings again to include those edits.", true);
+    return false;
+  }
   cfg = saved;
   renderJournals();
   if (!quiet) { banner("Settings saved", false); load(); }
@@ -1338,7 +1346,7 @@ $("setupStart").onclick = async () => {
   $("setupStart").disabled = true;
   const r = await saveSettings("/api/setup", {
     categories: $("setupCats").value, seeds: $("setupSeeds").value,
-    daily: $("setupDaily").checked, auto_fetch_time: $("setupTime").value || "12:00",
+    daily: $("setupDaily").checked, auto_fetch_time: $("setupTime").value,
     fetch_on_start: $("setupOnStart").checked, desktop: $("setupDesktop").checked});
   if (!r) { $("setupStart").disabled = false; return; }
   window.setupShown = false; $("setup").hidden = true; $("list").hidden = false;
