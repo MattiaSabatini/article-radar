@@ -44,6 +44,10 @@ Next time, open the app from the desktop icon (on Linux also from the applicatio
   have not voted on yet; they wait there until you do. **⏭ Move to Unvoted** sends a paper there without a vote
   ("not now"): it does not change the ranking, and the digest leaves it out.
 - **Liked**, **Discarded**, **Seeds**: what you voted and the papers you started from. **Archive**: everything stored.
+- **Read later** saves a paper in a separate tab and keeps it in its original list. You can also use the
+  bookmark icon in **Similar papers**. Select **Saved** or **Remove** to undo a save. Saving and removing
+  leave votes, ranking and digest eligibility unchanged. Voting keeps the bookmark. In **Read later**,
+  choose **Recently saved** to see your latest saves first, or search and filter the full list.
 - **🔍 Similar papers** finds up to ten other papers across the entire local archive, including older papers,
   seeds and papers you discarded. The number beside each result is its cosine similarity to the paper you
   opened. Closer to 1 means more similar. This uses the same vectors already loaded for ranking. It works
@@ -150,7 +154,7 @@ Everything lives in `data/` (not in the repository):
 
 | File | What it is |
 |---|---|
-| `papers.db` | all papers, embeddings, votes and seeds |
+| `papers.db` | all papers, embeddings, votes, seeds and Read later bookmarks (paper IDs only) |
 | `seeds.csv`, `feedback.csv` | your seeds and your votes, editable by hand (switch tab or reload the page to import edits) |
 | `journals.csv` | the journals to follow (`enabled`, `name`, `id`, `days`), editable by hand |
 | `abstract_sentences.csv`, `highlighter.pkl` | the Scholar Inbox sentence data and the classifier for the key sentence |
@@ -159,19 +163,20 @@ Everything lives in `data/` (not in the repository):
 
 **Local backups.** At startup and before the scheduled fetch, the app checks whether seven days have passed
 since the last backup. Once you have a reading history, it saves a ZIP on this computer and verifies it before
-rotating older copies. Votes and seeds with dates, titles and identifiers, the journal list, deferred papers and
+rotating older copies. Votes and seeds with dates, titles and identifiers, Read later, journals, deferred papers and
 digest history are included. Archives contain personal data in plain JSON inside the ZIP. Keep them private.
 Article Radar never uploads them. A backup on the same drive cannot protect against loss of that drive.
 
 **Restore.** On this PC, open Settings → Local backups, choose the date and confirm. The restore replaces
-the saved preferences and history and keeps the existing paper cache. A safety copy of a changed reading
+the saved preferences and history and keeps the existing paper cache. Older backups made before Read later
+leave your current bookmarks in place. A safety copy of a changed reading
 profile counts towards the three most recent backups. If you have lost the database, put your ZIP in
 `data/backups/` under its original name. Restoring needs no internet connection. Missing papers initially
 show their saved titles. Fetch new and Backfill can recover details from the sources where available.
 Abstracts, embeddings, credentials and application settings are excluded.
 
 The older Windows script `backup_data.bat` still copies the three editable CSV files to `databackup/`.
-Those files alone omit the vote dates and digest history.
+Those files alone omit bookmarks, vote dates and digest history.
 
 `config.json` holds your settings, keys and passwords. It and `data/` are in `.gitignore`: **never commit them**.
 

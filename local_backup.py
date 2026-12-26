@@ -14,6 +14,7 @@ import feedback
 
 KEEP = 3
 PERIOD = timedelta(days=7)
+HISTORY = ("votes", "seeds", "sent", "later", "bookmarks")
 STAMP = "radar-%Y%m%d-%H%M%S-%f.zip"
 NAME = re.compile(r"radar-\d{8}-\d{6}-\d{6}\.zip")
 
@@ -45,14 +46,15 @@ def _snapshot(c) -> dict:
     journals = data / "journals.csv"
     state = data / "digest_state.json"
     return {
-        "version": 1,
+        "version": 2,
         "votes": rows("SELECT paper_id,label,ts FROM votes ORDER BY paper_id"),
         "seeds": rows("SELECT paper_id,ts FROM seeds ORDER BY paper_id"),
+        "bookmarks": rows("SELECT paper_id FROM bookmarks ORDER BY rowid"),
         "sent": rows("SELECT paper_id,sent_on FROM digest_sent ORDER BY paper_id"),
         "later": rows("SELECT id,later FROM papers WHERE later IS NOT NULL ORDER BY id"),
         "references": rows(
             "SELECT id,doi,arxiv_id,title FROM papers WHERE id IN ("
-            "SELECT paper_id FROM votes UNION SELECT paper_id FROM seeds UNION "
+            "SELECT paper_id FROM votes UNION SELECT paper_id FROM seeds UNION SELECT paper_id FROM bookmarks UNION "
             "SELECT paper_id FROM digest_sent UNION SELECT id FROM papers WHERE later IS NOT NULL) ORDER BY id"),
         "journals": journals.read_text(encoding="utf-8-sig") if journals.exists() else None,
         "last_sent": json.loads(state.read_text(encoding="utf-8")).get("last_sent") if state.exists() else None,
@@ -64,9 +66,12 @@ def _read(path: Path) -> dict:
         if archive.namelist() != ["profile.json"] or archive.getinfo("profile.json").file_size > 128 * 1024**2:
             raise ValueError("Unexpected backup contents.")
         data = json.loads(archive.read("profile.json"))  # also checks the ZIP checksum
-    if not isinstance(data, dict) or data.get("version") != 1:
+    if not isinstance(data, dict) or data.get("version") not in (1, 2):
         raise ValueError("Unknown backup version.")
-    for key, width in (("votes", 3), ("seeds", 2), ("sent", 2), ("later", 2), ("references", 4)):
+    fields = {"votes": 3, "seeds": 2, "sent": 2, "later": 2, "references": 4}
+    if data["version"] == 2:
+        fields["bookmarks"] = 1
+    for key, width in fields.items():
         seen = set()
         if not isinstance(data.get(key), list):
             raise ValueError(f"Missing {key}.")
@@ -78,10 +83,14 @@ def _read(path: Path) -> dict:
             if key == "references":
                 if any(v is not None and not isinstance(v, str) for v in row[1:]):
                     raise ValueError("Invalid paper reference.")
-            else:
+            elif key != "bookmarks":
                 if key == "votes" and row[1] not in (-1, 1):
                     raise ValueError("Invalid vote.")
                 datetime.fromisoformat(row[-1])
+    if data["version"] == 2:
+        references = {row[0] for row in data["references"]}
+        if any(pid not in references for pid, in data["bookmarks"]):
+            raise ValueError("Missing reference for a saved paper.")
     if data["last_sent"] is not None:
         date.fromisoformat(data["last_sent"])
     if data["journals"] is not None:
@@ -123,7 +132,7 @@ def weekly(now: datetime | None = None) -> Path | None:
         if files and now - timestamp(files[0]) < PERIOD:
             return None
         data = _snapshot(c)
-        if not any(data[k] for k in ("votes", "seeds", "sent", "later")):
+        if not any(data[k] for k in HISTORY):
             return None  # a fresh installation must not rotate out someone's old profile
         path = _write(data, now)
         _rotate()
@@ -172,6 +181,9 @@ def _restore_rows(c, data: dict) -> int:
     c.executemany("INSERT INTO seeds(paper_id,ts) VALUES(?,?)", mapped("seeds"))
     c.executemany("INSERT INTO digest_sent(paper_id,sent_on) VALUES(?,?)", mapped("sent"))
     c.executemany("UPDATE papers SET later=? WHERE id=?", [(ts, pid) for pid, ts in mapped("later")])
+    if data["version"] == 2:  # Older backups predate Read later. Keep the current list for those.
+        c.execute("DELETE FROM bookmarks")
+        c.executemany("INSERT OR IGNORE INTO bookmarks(paper_id) VALUES(?)", mapped("bookmarks"))
     return missing
 
 
@@ -200,7 +212,7 @@ def restore(name: str) -> dict:
         before = _snapshot(c)
         missing = _restore_rows(c, data)
         recovery = None
-        if before != data and any(before[k] for k in ("votes", "seeds", "sent", "later")):
+        if before != data and any(before[k] for k in HISTORY):
             recovery = _write(before, datetime.now(timezone.utc))
         changes = {
             "journals.csv": data["journals"].encode("utf-8-sig") if data["journals"] is not None else None,

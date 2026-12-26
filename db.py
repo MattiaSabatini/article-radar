@@ -58,6 +58,9 @@ def init():
                 paper_id TEXT PRIMARY KEY,
                 ts TEXT DEFAULT CURRENT_TIMESTAMP
             );
+            CREATE TABLE IF NOT EXISTS bookmarks( -- Read later, independent of votes and ranking
+                paper_id TEXT PRIMARY KEY NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS digest_sent(  -- papers already in a digest: never sent twice
                 paper_id TEXT PRIMARY KEY,
                 sent_on TEXT

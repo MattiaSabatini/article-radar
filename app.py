@@ -455,7 +455,7 @@ def job_import(unknown: dict) -> None:
 def sync_feedback_files():
     """Import manual edits before calls that use the feedback files."""
     if not request.path.startswith("/api/") or request.path in (
-        "/api/status", "/api/config", "/api/alive", "/api/backups", "/api/similar"
+        "/api/status", "/api/config", "/api/alive", "/api/backups", "/api/similar", "/api/bookmark"
     ):
         return
     unknown = feedback.sync_all()
@@ -625,7 +625,8 @@ def info():
                    seeds_file=str(feedback.SEEDS.file), feedback_file=str(feedback.FEEDBACK.file))
 
 
-COLS = "p.id,p.title,p.authors,p.abstract,p.published,p.categories,p.url,p.journal,p.source,p.doi,p.hl"
+COLS = ("p.id,p.title,p.authors,p.abstract,p.published,p.categories,p.url,p.journal,p.source,p.doi,p.hl,"
+        "EXISTS(SELECT 1 FROM bookmarks b WHERE b.paper_id=p.id) AS saved")
 JOINS = "LEFT JOIN votes v ON v.paper_id=p.id LEFT JOIN seeds s ON s.paper_id=p.id"
 
 
@@ -633,6 +634,7 @@ def pack(rows, scores: dict) -> list[dict]:
     out = []
     for r in rows:
         d = dict(r)
+        d["saved"] = bool(d["saved"])
         d["has_abstract"] = bool(d["abstract"])
         d["hl"] = highlight.span(d.pop("hl", None)) if d["abstract"] else None  # [start, end] of the key sentence
         d["score"] = round(scores.get(d["id"], 0.0), 1)
@@ -692,6 +694,7 @@ def similar():
         results = []
         for row in page_rows(c, list(scores)):
             paper = {key: row[key] for key in fields}
+            paper["saved"] = bool(row["saved"])
             paper["similarity"] = scores[row["id"]]
             results.append(paper)
     return jsonify(papers=results)
@@ -703,10 +706,10 @@ def papers():
 
     `sort`: "date" (newest first), "date_asc" (oldest first), "score" (best match first) or "score_asc"
     (worst match first). "date" is each tab's own newest-first order: New by publication date, Liked and Discarded by
-    when you voted, Seeds by when they were added. New and Unvoted together are every paper you have not voted
+    when you voted, Read later by save order, Seeds by when they were added. New and Unvoted are papers not voted
     on yet, whatever its date or how it got here: New the ones that reached the radar in the last `new_days`
-    days, Unvoted all the older ones. New, Unvoted, Archive and Discarded support `offset`.
-    When appending to Discarded the browser can POST the IDs already shown instead of relying on a fixed order.
+    days, Unvoted all the older ones. New, Unvoted, Archive, Read later and Discarded support `offset`.
+    When appending to Read later or Discarded the browser can POST the IDs already shown.
     """
     view = request.args.get("view", "new")
     offset = max(0, request.args.get("offset", 0, type=int))
@@ -714,8 +717,8 @@ def papers():
     if request.method == "POST":
         data = request.get_json()
         ids = data.get("shown") if isinstance(data, dict) else None
-        if view != "disliked" or not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
-            return jsonify(error="Expected a list of shown IDs for Discarded."), 400
+        if view not in ("disliked", "saved") or not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+            return jsonify(error="Expected a list of shown IDs for Discarded or Read later."), 400
         shown = set(ids)
     sort = request.args.get("sort", "score")  # the page opens on Best match first too
     journal = request.args.get("journal", "")
@@ -749,19 +752,23 @@ def papers():
             by_score(out)
             return jsonify(papers=out[offset : offset + PAGE_SIZE], total=len(out))
 
-        if view == "disliked":
-            # Votes can share a timestamp. Preserve their original insertion order on ties.
+        if view in ("disliked", "saved"):
             c.execute("BEGIN")
-            ids = [r[0] for r in c.execute(
-                "SELECT p.id FROM votes v JOIN papers p ON p.id=v.paper_id WHERE v.label=-1"
-                + src_sql + " ORDER BY v.ts DESC, v.rowid ASC", src_params)]
+            if view == "saved":
+                sql = "SELECT p.id FROM bookmarks b JOIN papers p ON p.id=b.paper_id WHERE 1=1"
+                order = " ORDER BY b.rowid DESC"
+            else:
+                # Votes can share a timestamp. Preserve their original insertion order on ties.
+                sql = "SELECT p.id FROM votes v JOIN papers p ON p.id=v.paper_id WHERE v.label=-1"
+                order = " ORDER BY v.ts DESC, v.rowid ASC"
+            ids = [r[0] for r in c.execute(sql + src_sql + order, src_params)]
             total = len(ids)
             if shown is not None:
                 # Changing a vote may reorder every score, including papers on earlier pages.
                 ids = [pid for pid in ids if pid not in shown]
                 offset = 0
             arrange(ids, sort, lambda pid: round(scores.get(pid, 0.0), 1))
-            rows = page_rows(c, ids[offset : offset + PAGE_SIZE])
+            rows = page_rows(c, ids[offset : offset + PAGE_SIZE], with_votes=view == "saved")
             return jsonify(papers=pack(rows, scores), total=total, has_more=offset + PAGE_SIZE < len(ids))
 
         if view == "liked":  # date order = most recently voted first
@@ -800,6 +807,26 @@ def papers():
         arrange(ids, sort, lambda i: scores.get(i, 0.0))
         rows = page_rows(c, ids[offset : offset + PAGE_SIZE], with_votes=True)
     return jsonify(papers=pack(rows, scores), total=len(ids))
+
+
+@app.route("/api/bookmark", methods=["POST"])
+def bookmark():
+    """Set the desired state explicitly so retries cannot undo a save."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("saved"), bool):
+        return jsonify(error="Choose whether to save this paper."), 400
+    pid = data.get("id")
+    if not isinstance(pid, str) or not pid.strip():
+        return jsonify(error="A paper ID is required."), 400
+    with db.db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if not c.execute("SELECT 1 FROM papers WHERE id=?", (pid,)).fetchone():
+            return jsonify(error="This paper is no longer in the archive."), 404
+        if data["saved"]:
+            c.execute("INSERT OR IGNORE INTO bookmarks(paper_id) VALUES(?)", (pid,))
+        else:
+            c.execute("DELETE FROM bookmarks WHERE paper_id=?", (pid,))
+    return jsonify(saved=data["saved"])
 
 
 @app.route("/api/vote", methods=["POST"])

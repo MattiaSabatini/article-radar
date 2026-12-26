@@ -33,7 +33,7 @@
   .row2 input[type=search] { min-width: 220px; flex: 0 1 300px; }
   h1 { font-size: 18px; margin: 0 12px 0 0; }
   .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
-  /* New, Liked, Discarded, Seeds, Archive and Settings are one group: exactly one is selected */
+  /* The list tabs and Settings are one group: exactly one is selected */
   .tab { font: inherit; cursor: pointer; border-radius: 8px; padding: 6px 12px;
          border: 1px solid var(--line); background: var(--card); color: var(--text); }
   .tab:hover { border-color: var(--accent); }
@@ -102,7 +102,10 @@
   .votes .up:hover, .votes .up.on { border-color: var(--good); color: var(--good); }
   .votes .down:hover, .votes .down.on { border-color: var(--bad); color: var(--bad); }
   .votes .similar { margin-left: auto; color: var(--accent); }
-  .votes .similar:hover, #similar button:hover { border-color: var(--accent); }
+  .votes .similar:hover, #similar button:hover, button.bookmark:hover { border-color: var(--accent); }
+  button.bookmark { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+  button.bookmark[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--tag); }
+  .bookmark[aria-pressed="true"] svg { fill: currentColor; }
   body:has(#similar[open]) { overflow: hidden; }
   #similar { width: min(720px, 94vw); max-height: 85vh; padding: 0; border: 1px solid var(--line);
              border-radius: 12px; background: var(--card); color: var(--text); overflow-wrap: anywhere; }
@@ -115,8 +118,10 @@
   #similarResults { overflow-y: auto; overscroll-behavior: contain; }
   #similarResults > .meta { padding: 18px; }
   #similarResults ol { list-style: none; margin: 0; padding: 0; }
+  #similarResults li { display: flex; align-items: center; }
+  #similarResults .bookmark { flex: none; padding: 8px; margin-right: 12px; }
   #similarResults li + li { border-top: 1px solid var(--line); }
-  .related { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px;
+  .related { flex: 1; min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px;
              padding: 12px 18px; text-decoration: none; color: inherit; }
   a.related:hover, a.related:focus-visible { background: var(--tag); outline-offset: -3px; }
   .related b { grid-row: span 2; color: var(--accent); font-variant-numeric: tabular-nums; }
@@ -138,6 +143,8 @@
     .card { padding: 12px; gap: 10px; }
     .score { width: 34px; font-size: 15px; }
     .votes button { flex: 1 1 auto; }
+    .votes .later { flex-basis: 100%; }
+    #similarResults .bookmark { min-width: 40px; }
     #similar .heading, .related { padding: 10px 12px; }
   }
 </style>
@@ -151,6 +158,7 @@
         <div class="tabs">
           <button class="tab on" data-view="new">New</button>
           <button class="tab" data-view="unvoted" title="Papers not voted yet that are no longer new">Unvoted</button>
+          <button class="tab" data-view="saved" title="Papers you saved for later">Read later</button>
           <button class="tab" data-view="liked">Liked</button>
           <button class="tab" data-view="disliked">Discarded</button>
           <button class="tab" data-view="seeds">Seeds</button>
@@ -408,7 +416,7 @@
 
     <section id="backupPanel" hidden>
       <h3>Local backups</h3>
-      <label>Article Radar keeps the last three weekly ZIPs on this PC. They include votes, seeds, paper titles
+      <label>Article Radar keeps the last three weekly ZIPs on this PC. They include votes, seeds, Read later, paper titles
         and IDs, journals, deferred papers and digest history. No passwords, abstracts or embeddings are included.</label>
       <input id="backupFolder" type="text" readonly onclick="this.select()" aria-label="Local backup folder">
       <div class="row" style="margin-top:8px">
@@ -434,6 +442,13 @@
   <button class="act" id="more">Show more</button>
 </main>
 
+<template id="bookmarkButton">
+  <button type="button" class="act bookmark">
+    <svg aria-hidden="true" width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor"
+         stroke-width="1.6" stroke-linejoin="round"><path d="M2 16.5V3a1.5 1.5 0 0 1 1.5-1.5h9A1.5 1.5 0 0 1 14 3v13.5L8 12z"/></svg>
+  </button>
+</template>
+
 <dialog id="similar" aria-labelledby="similarTitle" aria-describedby="similarSource">
   <div class="heading">
     <div class="panelhead">
@@ -450,7 +465,8 @@
 let view = "new";
 let polling = null;
 let cfg = null;           // config as loaded from the server (journals list is edited in place)
-const pagedViews = new Set(["new", "unvoted", "archive", "disliked"]);
+const pagedViews = new Set(["new", "unvoted", "archive", "disliked", "saved"]);
+const trackShown = new Set(["disliked", "saved"]);
 let offset = 0;
 let total = 0;
 
@@ -600,6 +616,55 @@ function fillAbstract(box, p, open) {
   box.append(a.slice(from, hl[0]), el("mark", "", a.slice(hl[0], hl[1])), a.slice(hl[1]));
 }
 
+// Read later is separate from voting and from moving an item to Unvoted.
+const bookmarkWrites = new Set();
+let refreshSaved = false;
+$("similar").onclose = () => {
+  if (refreshSaved && view === "saved") load();
+  refreshSaved = false;
+};
+
+function showBookmark(button, saved) {
+  button.setAttribute("aria-pressed", String(saved));
+  button.title = saved ? "Remove from Read later" : "Save to Read later";
+  button.setAttribute("aria-label", button.title);
+  const label = button.querySelector("span");
+  if (label) label.textContent = saved ? (view === "saved" ? "Remove" : "Saved") : "Read later";
+}
+
+function bookmarkButton(p, leave) {
+  const button = $("bookmarkButton").content.firstElementChild.cloneNode(true);
+  button.dataset.id = p.id;
+  if (leave) button.append(el("span"));  // compact icon in the Similar papers dialog
+  showBookmark(button, p.saved);
+  button.onclick = async () => {
+    const saved = button.getAttribute("aria-pressed") !== "true";
+    button.disabled = true;
+    const write = api("/api/bookmark", {id: p.id, saved});
+    bookmarkWrites.add(write);
+    try {
+      const result = await write;
+      if (result.saved !== saved) throw new Error();
+      // The same paper may be visible on a card and in the dialog.
+      for (const other of document.querySelectorAll("button.bookmark")) {
+        if (other.dataset.id === p.id) showBookmark(other, saved);
+      }
+      if (view === "saved" && leave && !saved) leave();
+      if (view === "saved" && !leave) {
+        if ($("similar").open) refreshSaved = true;
+        else load();
+      }
+    } catch {
+      alert("Could not update Read later. Please try again.");
+    } finally {
+      bookmarkWrites.delete(write);
+      // Ignore a second click while a removed card is fading out.
+      button.disabled = !!button.closest(".gone");
+    }
+  };
+  return button;
+}
+
 // A single dialog preserves the current list, filters and scroll position.
 let similarSeq = 0;
 async function showSimilar(p) {
@@ -609,6 +674,7 @@ async function showSimilar(p) {
   message("Searching your archive…");
   dialog.showModal();
   try {
+    if (bookmarkWrites.size) await Promise.allSettled(bookmarkWrites);
     const data = await api("/api/similar?id=" + encodeURIComponent(p.id));
     if (mine !== similarSeq || !dialog.open) return;
     if (data.error || data.message) return message(data.error || data.message);
@@ -623,7 +689,7 @@ async function showSimilar(p) {
       const info = [paper.journal, paper.published?.slice(0, 10), paper.authors].filter(Boolean).join(" · ");
       link.append(el("b", "", paper.similarity.toFixed(3)), el("span", "title", paper.title),
                   el("span", "meta", info));
-      item.append(link);
+      item.append(link, bookmarkButton(paper));
       list.append(item);
     }
     results.replaceChildren(list);
@@ -634,7 +700,7 @@ async function showSimilar(p) {
 
 function card(p) {
   const c = el("div", "card");
-  if (view === "disliked") c.dataset.id = p.id;
+  if (trackShown.has(view)) c.dataset.id = p.id;
 
   const score = el("div", "score", String(Math.round(p.score)));
   score.appendChild(el("small", "", "match"));
@@ -673,7 +739,7 @@ function card(p) {
     setTimeout(() => {
       if (!c.isConnected) return;
       c.remove();
-      if (view === "disliked" && total && !$("list").children.length) load();
+      if (trackShown.has(view) && total && !$("list").children.length) load();
       else checkEmpty();
     }, 250);
   };
@@ -690,11 +756,11 @@ function card(p) {
     up.onclick = () => send(1); down.onclick = () => send(-1);
     votes.append(up, down);
     if (view === "new") {  // not now: waits in Unvoted, no vote, the ranking does not change
-      const later = el("button", "", "⏭ Move to Unvoted");
+      const later = el("button", "later", "⏭ Move to Unvoted");
       later.onclick = async () => { await api("/api/later", {id: p.id}); leave(); loadInfo(); };
       votes.append(later);
     }
-  } else if (view === "archive") {
+  } else if (view === "archive" || view === "saved") {
     if (p.seed) {
       votes.appendChild(el("span", "tag", "seed"));
     } else {
@@ -715,7 +781,7 @@ function card(p) {
   const similar = el("button", "similar", "🔍 Similar papers");
   similar.setAttribute("aria-haspopup", "dialog");
   similar.onclick = () => showSimilar(p);
-  votes.append(similar);
+  votes.append(bookmarkButton(p, leave), similar);
   body.append(votes);
   c.append(score, body);
   return c;
@@ -725,6 +791,7 @@ function checkEmpty() {
   if (!$("list").children.length) {
     const msg = {
       archive: "No papers match.",
+      saved: $("jfilter").value ? "No saved papers match this source." : "Use Read later on a paper to save it here.",
       search: "No papers match the search in this tab.",
       seeds: "No seeds yet. Add some in Settings.",
       liked: "Nothing liked yet.",
@@ -742,12 +809,14 @@ async function load(append) {
   const mine = ++loadSeq;
   const list = $("list"), more = $("more");
   if (!append) { list.innerHTML = ""; offset = 0; more.style.display = "none"; }
+  if (bookmarkWrites.size) await Promise.allSettled(bookmarkWrites);
+  if (mine !== loadSeq) return;
   const start = offset;
   let url = `/api/papers?view=${view}&sort=${$("sort").value}&journal=${encodeURIComponent($("jfilter").value)}`;
   url += `&q=${encodeURIComponent($("q").value)}`;  // the search works in every list
   if (pagedViews.has(view)) url += `&offset=${offset}`;
   // A changed vote can move papers across page boundaries. Keep the cards already on screen.
-  const body = append && view === "disliked"
+  const body = append && trackShown.has(view)
     ? {shown: Array.from(list.querySelectorAll(".card:not(.gone)"), c => c.dataset.id)}
     : undefined;
   more.disabled = true;
@@ -817,6 +886,8 @@ function startPolling() {
 // Choosing a tab (including Settings) un-selects the others: exactly one is selected at a time.
 function showView(name) {
   view = name;
+  $("sort").querySelector('[value="date"]').textContent = view === "saved" ? "Recently saved" : "Newest first";
+  $("sort").querySelector('[value="date_asc"]').textContent = view === "saved" ? "First saved" : "Oldest first";
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b.dataset.view === name));
   const settings = name === "settings";
   $("settingsPanel").hidden = !settings;                       // Settings replaces the list...
@@ -853,7 +924,8 @@ async function loadBackups() {
 $("restoreBackup").onclick = async () => {
   const list = $("backupList"), info = $("backupInfo");
   if (!list.value || !confirm("Restore " + list.selectedOptions[0].text +
-    "? This replaces votes, seeds, journals, deferred papers and digest history. " +
+      "? This replaces votes, seeds, journals, deferred papers and digest history. " +
+      "Backups that include Read later also replace your saved list. " +
     "Unsaved settings will be lost. Missing papers will show only their titles until downloaded.")) return;
   $("restoreBackup").disabled = true;
   info.textContent = "Restoring…";

@@ -131,6 +131,40 @@ class LocalBackupTests(unittest.TestCase):
         self.assertEqual(backup.available(), files)
         self.assertFalse(any(store.pending_file.exists() for store in feedback.STORES))
 
+    def test_bookmarks_alone_restore_titles_order_and_recovery_copy(self):
+        db.DB_PATH = self.root / "only-bookmarks.db"
+        db.init()
+        with db.db() as c:
+            c.execute("INSERT INTO papers(id,title) VALUES('b','Second'),('a','First')")
+            c.execute("INSERT INTO bookmarks VALUES('b'),('a')")
+        path = backup.weekly(self.start)
+        db.DB_PATH = self.root / "new.db"
+        db.init()
+        with db.db() as c:
+            c.execute("INSERT INTO papers(id,title) VALUES('other','Other')")
+            c.execute("INSERT INTO bookmarks VALUES('other')")
+        self.assertEqual(backup.restore(path.name)["missing"], 2)
+        self.assertEqual(self.profile()["bookmarks"], [["b"], ["a"]])
+        self.assertEqual(backup._read(backup.available()[0])["bookmarks"], [["other"]])
+        with db.db() as c:
+            self.assertEqual(c.execute("SELECT title FROM papers WHERE id='b'").fetchone()[0], "Second")
+
+    def test_old_backup_preserves_current_bookmarks_and_invalid_new_backup_is_rejected(self):
+        old = self.profile()
+        old["version"] = 1
+        del old["bookmarks"]
+        path = backup._write(old, self.start)
+        with db.db() as c:
+            c.execute("INSERT INTO bookmarks VALUES('2510.11112')")
+        backup.restore(path.name)
+        current = self.profile()
+        self.assertEqual(current["bookmarks"], [["2510.11112"]])
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("profile.json", json.dumps(dict(current, bookmarks=[["missing"]])))
+        with self.assertRaises(ValueError):
+            backup.restore(path.name)
+        self.assertEqual(self.profile(), current)
+
     def test_old_csv_restore_retains_unknown_journals(self):
         db.DB_PATH = self.root / "empty.db"
         db.init()
