@@ -297,11 +297,17 @@ catches up the missed days by itself.
 
 <details><summary>Python environment</summary>
 
-`run.bat` creates the environment in `C:\arxiv-radar-venv`, a short path, because Windows limits paths to 260
-characters and torch has deeply nested files. `run.sh` creates it in `~/.article-radar-venv`, and installs the
-CPU-only version of torch (much smaller; the app does not use a graphics card). The desktop icon starts the app
-without a console window. To keep the app running after the browser is closed without the phone setup, set
-`"quit_on_close": false` in `config.json`.
+`run.bat` uses `C:\arxiv-radar-venv` to keep long torch paths within Windows path limits.
+`run.sh` uses `~/.article-radar-venv` and installs the smaller CPU-only version of torch on Linux.
+
+The launchers check dependencies on the first run and save the result in
+`.article-radar-requirements` inside the virtual environment. Later launches skip pip when
+`requirements.txt` and the environment are unchanged. If a library is missing or installation
+was interrupted, run the launcher again to repair the environment. This may need internet access.
+
+The desktop icon and **Restart** start the app directly. After an update that changes
+`requirements.txt`, run `run.bat` or `sh run.sh` once. To keep the app running after closing
+the browser without setting up phone access, set `"quit_on_close": false` in `config.json`.
 </details>
 
 ## Credits
