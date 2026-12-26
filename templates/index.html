@@ -210,7 +210,8 @@
     <ol style="margin:6px 0; padding-left:20px">
       <li><b>Tell it what you like</b>: in <a href="#" id="welcomeSettings">Settings &gt; Seeds</a> paste the arXiv IDs or links of a few
         papers you like (5–10 is a good start). Your arXiv category is <b id="welcomeCats"></b>; change it in Settings if needed.</li>
-      <li><b>Vote</b> on the papers in New: 👍 Interesting or 👎 Not interested. The order learns from every vote.</li>
+      <li>Browse <b>New</b> without a minimum score. Your first <b>👍 Interesting</b> vote or seed turns on
+        personalized scores and the <b>Low matches</b> filter.</li>
       <li>That is all: press <b>Fetch new</b> for new papers whenever you like (the daily check, at <b id="welcomeTime"></b>, is
         in Settings). In Settings you can also add a daily digest by Telegram or email, and the phone.</li>
     </ol>
@@ -237,9 +238,9 @@
 
     <h3>Low matches</h3>
     <label>
-      Papers you have not voted on whose match score is <b>below</b> this number skip <b>New</b> and go straight to
-      <b>Unvoted</b>, and are never sent in the digest. Nothing is hidden: you find them in Unvoted and in the Archive.
-      The ranking keeps learning from your votes, so the right value changes over time. 0 = every new paper in New.
+      Once you like a paper or add a seed, papers scoring <b>below</b> this number skip <b>New</b> and
+      wait in <b>Unvoted</b>. Until then, all recent arrivals are eligible for <b>New</b>.
+      The digest always uses the threshold you set here.
     </label>
     <div class="row">
       <span class="meta">Send to Unvoted the papers with a match below</span>
@@ -698,11 +699,12 @@ async function showSimilar(p) {
   }
 }
 
-function card(p) {
+function card(p, personalized = true) {
   const c = el("div", "card");
   if (trackShown.has(view)) c.dataset.id = p.id;
 
-  const score = el("div", "score", String(Math.round(p.score)));
+  const score = el("div", "score", personalized ? String(Math.round(p.score)) : "—");
+  if (!personalized) score.title = "Like a paper or add a seed to see match scores";
   score.appendChild(el("small", "", "match"));
 
   const body = el("div", "body");
@@ -745,6 +747,10 @@ function card(p) {
   };
   const send = async (label, keepCard) => {
     await api("/api/vote", {id: p.id, label});
+    // The first like can move other papers between New and Unvoted immediately.
+    if (!personalized && label === 1 && c.isConnected && (view === "new" || view === "unvoted")) {
+      return load();
+    }
     if (keepCard) {
       up.classList.toggle("on", label === 1); down.classList.toggle("on", label === -1);
     } else {
@@ -832,7 +838,7 @@ async function load(append) {
   }
   if (mine !== loadSeq) return;  // a newer load started while this one waited: it will draw instead
   if (body && start !== offset) return load(true);  // a vote completed during the request
-  r.papers.forEach((p) => list.appendChild(card(p)));
+  r.papers.forEach((p) => list.appendChild(card(p, r.personalized)));
   total = r.total; offset += r.papers.length;
   more.style.display = pagedViews.has(view) && (r.has_more ?? (offset < total)) ? "block" : "none";
   $("count").textContent = papersLabel(r.total);  // papers in the current tab, with the source filter

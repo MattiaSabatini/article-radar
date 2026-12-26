@@ -64,8 +64,10 @@ Next time, open the app from the desktop icon (on Linux also from the applicatio
   titles, abstracts and authors of the open tab.
 - In every abstract the **key sentence**, the one that says what the paper does ("We present…", "Here we
   report…"), is underlined, to skim faster.
-- **Low matches**: papers scoring below 5 (out of 100) skip New and wait in Unvoted. Nothing is hidden. Settings
-  changes the number; 0 puts every new paper in New.
+- **Low matches** defaults to 5 out of 100. Until you have a seed or liked paper ready for ranking,
+  **New** shows recent arrivals regardless of score. A dash means there is no personalized score yet.
+  Once the first positive example is ready, papers below your threshold wait in **Unvoted**. Set it
+  to 0 to keep all recent arrivals in **New**. The digest always uses the configured threshold.
 
 When you close the browser window the app quits by itself (a download in progress is finished first).
 

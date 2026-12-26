@@ -727,7 +727,7 @@ def papers():
     sort = request.args.get("sort", "score")  # the page opens on Best match first too
     journal = request.args.get("journal", "")
     cfg = load_config()
-    scores, _ = rank.score_all()
+    scores, mode = rank.score_all()
     src_sql, src_params = source_condition(journal)
     query = request.args.get("q", "").strip()  # the search box works in every list
     if query:
@@ -736,10 +736,13 @@ def papers():
     if sort not in SORTS:
         sort = "date"
     by_score = lambda out: arrange(out, sort, lambda p: p["score"])  # every order; stable: date order on ties
-    low = rank.hide_below(cfg)  # papers you have not voted on, scoring below this, skip New and wait in Unvoted
 
     with db.db() as c:
         if view in ("new", "unvoted"):
+            # Before the first usable positive example all scores are placeholders.
+            # Bypass the list filter only, leaving the saved setting and digest unchanged.
+            personalized = mode in ("similarity", "classifier")
+            low = rank.hide_below(cfg) if personalized else 0
             # every paper you have not voted on (and that is not a seed) is in one of the two: New if it reached the
             # radar in the last new_days days and scores at least `low` ("Low matches" in Settings), Unvoted
             # otherwise; a paper OpenAlex added months late is new when it arrives; Unvoted keeps it until you vote
@@ -754,7 +757,7 @@ def papers():
             out = pack([r for r in rows if is_new(r) == (view == "new")], scores)
             out.sort(key=lambda p: (p["published"], p["score"]), reverse=True)  # newest first
             by_score(out)
-            return jsonify(papers=out[offset : offset + PAGE_SIZE], total=len(out))
+            return jsonify(papers=out[offset : offset + PAGE_SIZE], total=len(out), personalized=personalized)
 
         if view in ("disliked", "saved"):
             c.execute("BEGIN")
