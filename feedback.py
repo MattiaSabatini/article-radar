@@ -16,11 +16,12 @@ from __future__ import annotations
 
 import csv
 import threading
+import uuid
 
 import db
 import fetch
 
-_lock = threading.RLock()
+profile_lock = threading.RLock()
 EXPORT_DELAY = 2.0  # seconds after the last vote before feedback.csv is rewritten
 JOURNAL_PREFIXES = ("doi:", "oa:")  # ids of journal papers (arXiv papers use the bare arXiv id)
 
@@ -39,7 +40,7 @@ class Store:
 
     # ---- delayed export: one write per burst of votes -----------------------------------
     def export_soon(self, delay: float = EXPORT_DELAY) -> None:
-        with _lock:
+        with profile_lock:
             if self._timer is not None:
                 self._timer.cancel()
             try:
@@ -52,13 +53,14 @@ class Store:
 
     def flush(self) -> None:
         """Write the file now if a delayed export is due (also called when the app quits)."""
-        with _lock:
+        with profile_lock:
             if self._timer is None and not self.pending_file.exists():
                 return
             if self._timer is not None:
                 self._timer.cancel()
                 self._timer = None
-            self.export()
+            if not self.export():
+                return  # keep the marker so a stale CSV cannot undo newer votes
             try:
                 self.pending_file.unlink()
             except OSError:
@@ -87,17 +89,18 @@ class Store:
             )
 
     # ---- database -> file --------------------------------------------------------------
-    def export(self) -> None:
-        with _lock:
+    def export(self) -> bool:
+        with profile_lock:
             table, order = ("seeds s", "s.ts") if self.kind == "seeds" else ("votes s", "s.label DESC, s.ts")
             with db.db() as c:
                 rows = c.execute(
                     f"SELECT {'1' if self.kind == 'seeds' else 's.label'} AS label, s.paper_id, p.title "
                     f"FROM {table} LEFT JOIN papers p ON p.id = s.paper_id ORDER BY {order}"
                 ).fetchall()
+            tmp = self.file.with_suffix("." + uuid.uuid4().hex + ".tmp")
             try:
                 self.file.parent.mkdir(exist_ok=True)
-                with open(self.file, "w", newline="", encoding="utf-8-sig") as f:
+                with open(tmp, "x", newline="", encoding="utf-8-sig") as f:
                     w = csv.writer(f)
                     if self.kind == "seeds":
                         w.writerow(["id", "title"])
@@ -105,10 +108,15 @@ class Store:
                     else:
                         w.writerow(["label", "id", "title"])
                         w.writerows([r["label"], r["paper_id"], r["title"] or ""] for r in rows)
+                tmp.replace(self.file)
                 self.last_mtime = self.file.stat().st_mtime
                 self._snapshot = {r["paper_id"]: int(r["label"]) for r in rows}
-            except PermissionError:
-                pass  # file open in another program: retry on the next write
+                return True
+            except OSError:
+                self.pending_file.touch()
+                return False
+            finally:
+                tmp.unlink(missing_ok=True)
 
     # ---- file -> database ------------------------------------------------------------
     def _read(self) -> dict[str, int]:
@@ -140,7 +148,7 @@ class Store:
     def sync(self) -> dict[str, int]:
         """Align the database with the file if it was edited by hand.
         Returns {id: label} for papers in the file that are not yet in the database (to download)."""
-        with _lock:
+        with profile_lock:
             if self._timer is None and self.pending_file.exists():
                 self.flush()  # the app stopped before writing the file: the database is the newer one
                 return {}
@@ -169,11 +177,11 @@ class Store:
                     if pid in current:
                         self._apply(c, pid, None)
                 for pid, label in desired.items():
-                    if pid in known and base.get(pid) != label and current.get(pid) != label:
+                    if (pid in known or pid.startswith(JOURNAL_PREFIXES)) and base.get(pid) != label and current.get(pid) != label:
                         self._apply(c, pid, label)
             self.last_mtime = mtime
             self._snapshot = desired
-            # only arXiv ids can be downloaded on demand; unknown journal ids are ignored
+            # Journal votes are already stored by ID, even if the paper arrives only on a later backfill.
             return {pid: l for pid, l in desired.items()
                     if pid not in known and not pid.startswith(JOURNAL_PREFIXES)}
 

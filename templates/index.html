@@ -386,6 +386,18 @@
       write a row with its id. Save the file, then switch tab or reload the page: your edits are imported.
     </div>
 
+    <section id="backupPanel" hidden>
+      <h3>Local backups</h3>
+      <label>Article Radar keeps the last three weekly ZIPs on this PC. They include votes, seeds, paper titles
+        and IDs, journals, deferred papers and digest history. No passwords, abstracts or embeddings are included.</label>
+      <input id="backupFolder" type="text" readonly onclick="this.select()" aria-label="Local backup folder">
+      <div class="row" style="margin-top:8px">
+        <select id="backupList" aria-label="Choose a local backup" style="max-width:100%"></select>
+        <button class="act" id="restoreBackup" disabled>Restore backup</button>
+      </div>
+      <div id="backupInfo" class="meta" role="status" style="margin-top:6px"></div>
+    </section>
+
     <h3>OpenAlex API key</h3>
     <label>
       OpenAlex API key (optional, free). OpenAlex limits how many requests you can make per day; a free key gives 10 times more.
@@ -724,8 +736,46 @@ function showView(name) {
   ["sort", "jfilter", "count"].forEach((id) => { $(id).hidden = settings; });  // ...and these only make sense for a list
   $("q").hidden = settings;                                    // the search works in every list
   banner("", false);
-  if (settings) { loadSchedule(); loadInfo(); loadPhone(); loadDesktop(); } else load();
+  if (settings) { loadSchedule(); loadInfo(); loadPhone(); loadDesktop(); loadBackups(); } else load();
 }
+
+async function loadBackups() {
+  if (!["127.0.0.1", "localhost"].includes(location.hostname)) return;
+  $("backupPanel").hidden = false;
+  $("restoreBackup").disabled = true;
+  const list = $("backupList"), info = $("backupInfo");
+  list.replaceChildren();
+  try {
+    const r = await api("/api/backups");
+    if (r.error) { info.textContent = r.error; return; }
+    $("backupFolder").value = r.folder;
+    for (const f of r.files) {
+      list.add(new Option(new Date(f.created).toLocaleString() + " · " + (f.size / 1000000).toFixed(2) + " MB", f.name));
+    }
+    list.hidden = !r.files.length;
+    $("restoreBackup").disabled = !r.files.length;
+    info.textContent = r.warning || (r.files.length ? "Newest first. Backups stay on this PC." :
+      "The first backup runs at startup or the next daily check once you have a reading history.");
+  } catch { info.textContent = "Could not read local backups."; }
+}
+
+$("restoreBackup").onclick = async () => {
+  const list = $("backupList"), info = $("backupInfo");
+  if (!list.value || !confirm("Restore " + list.selectedOptions[0].text +
+    "? This replaces votes, seeds, journals, deferred papers and digest history. " +
+    "Unsaved settings will be lost. Missing papers will show only their titles until downloaded.")) return;
+  $("restoreBackup").disabled = true;
+  info.textContent = "Restoring…";
+  try {
+    const r = await api("/api/backups", {name: list.value, confirm: true});
+    if (r.error) { info.textContent = r.error; return; }
+    alert("Restored " + r.votes + " votes and " + r.seeds + " seeds." +
+      (r.missing ? " Use Fetch new or Backfill to recover details for " + r.missing + " papers where available." : "") +
+      (r.pending ? " Close any open CSV files. The app will retry writing them." : ""));
+    location.reload();
+  } catch { info.textContent = "Could not confirm the restore. Reload to check your profile."; }
+  finally { $("restoreBackup").disabled = false; }
+};
 document.querySelectorAll(".tab").forEach((b) => { b.onclick = () => showView(b.dataset.view); });
 $("more").onclick = () => load(true);
 $("q").oninput = () => { clearTimeout(window.searchTimer); window.searchTimer = setTimeout(() => load(), 300); };

@@ -36,13 +36,30 @@ def save_papers(papers: list[dict], mark_new: bool = True) -> int:
     new = []
     with db() as c:
         known = {r["id"]: r["abstract"] for r in c.execute("SELECT id, abstract FROM papers")}
-        by_title = {}
-        for r in c.execute("SELECT id, title FROM papers"):
+        by_title, restored = {}, {}
+        for r in c.execute("SELECT id, title, added, doi, arxiv_id FROM papers"):
+            # A local backup has just a title and identifiers until the source returns the paper.
+            if r["added"] == "":
+                restored[r["id"]] = r["id"]
+                if r["doi"]:
+                    restored["doi:" + r["doi"]] = r["id"]
+                if r["arxiv_id"]:
+                    restored[r["arxiv_id"]] = r["id"]
             key = _norm(r["title"])
             if len(key) >= 15:
                 by_title.setdefault(key, r["id"])
 
         for p in unique.values():
+            saved = restored.get(p["id"]) or restored.get(p["arxiv_id"])
+            if saved:
+                # Keep the original key so restored votes, seeds and digest history still refer to it.
+                c.execute(
+                    "UPDATE papers SET title=:title,authors=:authors,abstract=:abstract,published=:published,"
+                    "added=:published,categories=:categories,url=:url,source=:source,journal=:journal,"
+                    "doi=COALESCE(:doi,doi),arxiv_id=COALESCE(:arxiv_id,arxiv_id),embedding=NULL,hl=NULL "
+                    "WHERE id=:saved AND added=''", {**p, "saved": saved})
+                known[saved] = p["abstract"]
+                continue
             if p["id"] in known:
                 # downloaded again (every Fetch, the weekly deep pass): take the abstract if it was missing,
                 # since OpenAlex often adds it days after the paper itself
@@ -82,7 +99,7 @@ def complete_abstracts(progress=None, title_limit: int = 0) -> int:
     search_titles, which runs in the background after a Fetch (title_limit > 0 still does it here)."""
     with db() as c:
         rows = c.execute(
-            "SELECT id, title, doi, arxiv_id FROM papers WHERE source='journal' "
+            "SELECT id, title, doi, arxiv_id FROM papers WHERE source='journal' AND added<>'' "
             "AND (abstract IS NULL OR abstract='') AND COALESCE(abs_tries,0) < 2 "
             "ORDER BY published DESC"
         ).fetchall()
@@ -141,7 +158,7 @@ def search_titles(model_name: str, max_minutes=None, should_stop=lambda: False, 
         older = (datetime.now(timezone.utc) - timedelta(days=TITLE_RETRY_AFTER_DAYS)).isoformat()
         with db() as c:
             rows = c.execute(
-                "SELECT id, title FROM papers WHERE source='journal' AND (abstract IS NULL OR abstract='') "
+                "SELECT id, title FROM papers WHERE source='journal' AND added<>'' AND (abstract IS NULL OR abstract='') "
                 "AND (COALESCE(abs_tries,0) = 0 OR (abs_tries < ? AND added < ?)) ORDER BY published DESC",
                 (TITLE_TRIES, older),
             ).fetchall()

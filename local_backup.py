@@ -1,0 +1,238 @@
+"""Small local snapshots of the profile. No uploads, credentials, or network lookups."""
+from __future__ import annotations
+
+import json
+import re
+import tempfile
+import zipfile
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import quote
+
+import db
+import feedback
+
+KEEP = 3
+PERIOD = timedelta(days=7)
+STAMP = "radar-%Y%m%d-%H%M%S-%f.zip"
+NAME = re.compile(r"radar-\d{8}-\d{6}-\d{6}\.zip")
+
+
+def directory() -> Path:
+    folder = db.DB_PATH.parent / "backups"
+    if folder.resolve() != db.DB_PATH.parent.resolve() / "backups":
+        raise ValueError("The backups folder must be inside the local data folder.")
+    return folder
+
+
+def available() -> list[Path]:
+    folder = directory()
+    if not folder.exists():
+        return []
+    return sorted((p for p in folder.iterdir() if NAME.fullmatch(p.name)
+                   and not p.is_symlink() and p.is_file()), reverse=True)
+
+
+def timestamp(path: Path) -> datetime:
+    return datetime.strptime(path.name, STAMP).replace(tzinfo=timezone.utc)
+
+
+def _snapshot(c) -> dict:
+    def rows(sql):
+        return [list(row) for row in c.execute(sql)]
+
+    data = db.DB_PATH.parent
+    journals = data / "journals.csv"
+    state = data / "digest_state.json"
+    return {
+        "version": 1,
+        "votes": rows("SELECT paper_id,label,ts FROM votes ORDER BY paper_id"),
+        "seeds": rows("SELECT paper_id,ts FROM seeds ORDER BY paper_id"),
+        "sent": rows("SELECT paper_id,sent_on FROM digest_sent ORDER BY paper_id"),
+        "later": rows("SELECT id,later FROM papers WHERE later IS NOT NULL ORDER BY id"),
+        "references": rows(
+            "SELECT id,doi,arxiv_id,title FROM papers WHERE id IN ("
+            "SELECT paper_id FROM votes UNION SELECT paper_id FROM seeds UNION "
+            "SELECT paper_id FROM digest_sent UNION SELECT id FROM papers WHERE later IS NOT NULL) ORDER BY id"),
+        "journals": journals.read_text(encoding="utf-8-sig") if journals.exists() else None,
+        "last_sent": json.loads(state.read_text(encoding="utf-8")).get("last_sent") if state.exists() else None,
+    }
+
+
+def _read(path: Path) -> dict:
+    with zipfile.ZipFile(path) as archive:
+        if archive.namelist() != ["profile.json"] or archive.getinfo("profile.json").file_size > 128 * 1024**2:
+            raise ValueError("Unexpected backup contents.")
+        data = json.loads(archive.read("profile.json"))  # also checks the ZIP checksum
+    if not isinstance(data, dict) or data.get("version") != 1:
+        raise ValueError("Unknown backup version.")
+    for key, width in (("votes", 3), ("seeds", 2), ("sent", 2), ("later", 2), ("references", 4)):
+        seen = set()
+        if not isinstance(data.get(key), list):
+            raise ValueError(f"Missing {key}.")
+        for row in data[key]:
+            if (not isinstance(row, list) or len(row) != width or not isinstance(row[0], str)
+                    or not row[0] or row[0] in seen):
+                raise ValueError(f"Invalid or duplicate entry in {key}.")
+            seen.add(row[0])
+            if key == "references":
+                if any(v is not None and not isinstance(v, str) for v in row[1:]):
+                    raise ValueError("Invalid paper reference.")
+            else:
+                if key == "votes" and row[1] not in (-1, 1):
+                    raise ValueError("Invalid vote.")
+                datetime.fromisoformat(row[-1])
+    if data["last_sent"] is not None:
+        date.fromisoformat(data["last_sent"])
+    if data["journals"] is not None:
+        lines = data["journals"].splitlines()
+        if not lines or "name" not in lines[0].lower():
+            raise ValueError("Invalid journals list.")
+    return data
+
+
+def _write(data: dict, now: datetime) -> Path:
+    folder = directory()
+    folder.mkdir(exist_ok=True)
+    target = folder / now.strftime(STAMP)
+    with tempfile.NamedTemporaryFile(dir=folder, delete=False, suffix=".tmp") as f:
+        tmp = Path(f.name)
+    try:
+        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+            archive.writestr("profile.json", json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+        if _read(tmp) != data:
+            raise ValueError("Backup verification failed.")
+        tmp.replace(target)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return target
+
+
+def _rotate() -> None:
+    # Rotate only our own snapshots, after the new one has passed verification.
+    for old in available()[KEEP:]:
+        old.unlink()
+
+
+def weekly(now: datetime | None = None) -> Path | None:
+    """Run on startup and from the scheduled task, independently of download success."""
+    now = now or datetime.now(timezone.utc)
+    with db.db() as c:
+        c.execute("BEGIN IMMEDIATE")  # serialize the app and scheduled task
+        files = available()
+        if files and now - timestamp(files[0]) < PERIOD:
+            return None
+        data = _snapshot(c)
+        if not any(data[k] for k in ("votes", "seeds", "sent", "later")):
+            return None  # a fresh installation must not rotate out someone's old profile
+        path = _write(data, now)
+        _rotate()
+        return path
+
+
+def _restore_rows(c, data: dict) -> int:
+    """Reuse cached papers. Missing ones get a title-only entry until Fetch or Backfill finds them."""
+    aliases = {}
+    existing = set()
+    for pid, doi, arxiv in c.execute("SELECT id,doi,arxiv_id FROM papers"):
+        existing.add(pid)
+        if doi:
+            aliases["doi:" + doi] = pid
+        if arxiv:
+            aliases[arxiv] = pid
+    aliases.update({pid: pid for pid in existing})
+    missing = 0
+    for pid, doi, arxiv, title in data["references"]:
+        if pid in aliases:
+            continue
+        match = aliases.get(arxiv) or (doi and aliases.get("doi:" + doi))
+        if match:
+            aliases[pid] = match
+            continue
+        journal = pid.startswith(feedback.JOURNAL_PREFIXES)
+        if pid.startswith("doi:"):
+            url = "https://doi.org/" + quote(pid[4:])
+        elif pid.startswith("oa:"):
+            url = "https://openalex.org/" + quote(pid[3:])
+        else:
+            url = "https://arxiv.org/abs/" + quote(pid)
+        c.execute("INSERT INTO papers(id,doi,arxiv_id,title,source,url,authors,abstract,categories,published,added) "
+                  "VALUES(?,?,?,?,?,?,'','','','','')",
+                  (pid, doi, arxiv, title or pid, "journal" if journal else "arxiv", url))
+        missing += 1
+
+    def mapped(key):
+        return [(aliases.get(pid, pid), *values) for pid, *values in data[key]]
+
+    c.execute("DELETE FROM votes")
+    c.execute("DELETE FROM seeds")
+    c.execute("DELETE FROM digest_sent")
+    c.execute("UPDATE papers SET later=NULL WHERE later IS NOT NULL")
+    c.executemany("INSERT INTO votes(paper_id,label,ts) VALUES(?,?,?)", mapped("votes"))
+    c.executemany("INSERT INTO seeds(paper_id,ts) VALUES(?,?)", mapped("seeds"))
+    c.executemany("INSERT INTO digest_sent(paper_id,sent_on) VALUES(?,?)", mapped("sent"))
+    c.executemany("UPDATE papers SET later=? WHERE id=?", [(ts, pid) for pid, ts in mapped("later")])
+    return missing
+
+
+def _replace(path: Path, content: bytes | None) -> None:
+    if content is None:
+        path.unlink(missing_ok=True)
+        return
+    f = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temp = Path(f.name)
+    try:
+        with f:
+            f.write(content)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def restore(name: str) -> dict:
+    """Restore a verified local snapshot, retaining a recovery point for the current profile."""
+    with feedback.profile_lock, db.db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        path = next((p for p in available() if p.name == name), None)
+        if not path:
+            raise ValueError("Select an existing local backup.")
+        data = _read(path)
+        before = _snapshot(c)
+        missing = _restore_rows(c, data)
+        recovery = None
+        if before != data and any(before[k] for k in ("votes", "seeds", "sent", "later")):
+            recovery = _write(before, datetime.now(timezone.utc))
+        changes = {
+            "journals.csv": data["journals"].encode("utf-8-sig") if data["journals"] is not None else None,
+            "digest_state.json": json.dumps({"last_sent": data["last_sent"]}).encode() if data["last_sent"] else None,
+        }
+        previous = {}
+        markers = []
+        try:
+            # A locked CSV must never win over the restored database on the next launch.
+            for store in feedback.STORES:
+                if not store.pending_file.exists():
+                    store.pending_file.touch()
+                    markers.append(store.pending_file)
+            for filename, content in changes.items():
+                target = db.DB_PATH.parent / filename
+                old = target.read_bytes() if target.exists() else None
+                if old == content:
+                    continue
+                _replace(target, content)
+                previous[target] = old
+            c.commit()
+        except Exception:
+            for target, old in previous.items():
+                _replace(target, old)
+            for marker in markers:
+                marker.unlink(missing_ok=True)
+            if recovery:
+                recovery.unlink(missing_ok=True)
+            raise
+        for store in feedback.STORES:
+            store.flush()
+        if recovery:
+            _rotate()
+        return {"votes": len(data["votes"]), "seeds": len(data["seeds"]), "missing": missing,
+                "pending": any(s.pending_file.exists() for s in feedback.STORES)}

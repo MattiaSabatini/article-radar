@@ -146,13 +146,23 @@ Everything lives in `data/` (not in the repository):
 | `journals.csv` | the journals to follow (`enabled`, `name`, `id`, `days`), editable by hand |
 | `abstract_sentences.csv`, `highlighter.pkl` | the Scholar Inbox sentence data and the classifier for the key sentence |
 | `auto_fetch.log` | one line per automatic fetch (and digest) |
+| `backups/radar-*.zip` | up to three compressed local copies of your reading profile |
 
-**Backup.** Your progress is in three small files: `seeds.csv`, `feedback.csv` and `journals.csv`. `backup_data.bat`
-(Windows) copies them into `databackup/`; on Linux:
-`mkdir -p databackup && cp data/seeds.csv data/feedback.csv data/journals.csv databackup/`. Keep that
-folder on a cloud drive, a USB stick or in a **private** repository (your votes are personal: never in a public one).
-To restore, copy them back into `data/` and start the app; see `databackup/README.md`. Without `papers.db` you lose
-only the papers you never voted on: Fetch and Backfill bring most of them back.
+**Local backups.** At startup and before the scheduled fetch, the app checks whether seven days have passed
+since the last backup. Once you have a reading history, it saves a ZIP on this computer and verifies it before
+rotating older copies. Votes and seeds with dates, titles and identifiers, the journal list, deferred papers and
+digest history are included. Archives contain personal data in plain JSON inside the ZIP. Keep them private.
+Article Radar never uploads them. A backup on the same drive cannot protect against loss of that drive.
+
+**Restore.** On this PC, open Settings → Local backups, choose the date and confirm. The restore replaces
+the saved preferences and history and keeps the existing paper cache. A safety copy of a changed reading
+profile counts towards the three most recent backups. If you have lost the database, put your ZIP in
+`data/backups/` under its original name. Restoring needs no internet connection. Missing papers initially
+show their saved titles. Fetch new and Backfill can recover details from the sources where available.
+Abstracts, embeddings, credentials and application settings are excluded.
+
+The older Windows script `backup_data.bat` still copies the three editable CSV files to `databackup/`.
+Those files alone omit the vote dates and digest history.
 
 `config.json` holds your settings, keys and passwords. It and `data/` are in `.gitignore`: **never commit them**.
 

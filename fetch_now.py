@@ -16,6 +16,7 @@ import app
 import db
 import digest
 import highlight
+import local_backup
 import pipeline
 import scheduler
 
@@ -31,12 +32,20 @@ def main() -> int:
     db.init()
     if "--if-missed" in sys.argv and not missed_today():
         return 0
+    backup_note = ""
+    try:
+        saved = local_backup.weekly()
+        if saved:
+            backup_note = f" | local backup {saved.name}"
+    except Exception as e:
+        backup_note = f" | local backup ERROR ({type(e).__name__})"
     try:
         app.job_update(automatic=True)  # the automatic task also does the weekly deep pass
         message, ok = app.status["message"], True
         scheduler.mark_run()
     except Exception as e:
         message, ok = f"ERROR {type(e).__name__}: {e}", False
+    message += backup_note
     # the digest goes out after the fetch, so it contains the newest papers; a failure here is only logged
     try:
         sent = digest.maybe_send(app.load_config())

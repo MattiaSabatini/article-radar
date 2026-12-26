@@ -18,6 +18,7 @@ import highlight
 import fetch
 import journallist
 import journals
+import local_backup
 import phone
 import pipeline
 import rank
@@ -453,7 +454,7 @@ def job_import(unknown: dict) -> None:
 @app.before_request
 def sync_feedback_files():
     """Before every API call, import any edits made by hand to the files."""
-    if not request.path.startswith("/api/") or request.path in ("/api/status", "/api/config", "/api/alive"):
+    if not request.path.startswith("/api/") or request.path in ("/api/status", "/api/config", "/api/alive", "/api/backups"):
         return
     unknown = feedback.sync_all()
     if unknown and not start_job(lambda: job_import(unknown)):
@@ -921,6 +922,32 @@ def get_status():
     return jsonify({**status, "background": " · ".join(background)})
 
 
+@app.route("/api/backups", methods=["GET", "POST"])
+def backups():
+    """Only show the local backup controls on this computer. Never serve a ZIP over HTTP."""
+    host = request.host.partition(":")[0].lower()
+    if (request.remote_addr != "127.0.0.1" or host not in ("localhost", "127.0.0.1")
+            or request.headers.get("X-Forwarded-For")
+            or (request.origin and request.origin != request.host_url.rstrip("/"))):
+        return jsonify(error="Open Article Radar on this PC to manage backups."), 403
+    try:
+        if request.method == "GET":
+            files = [{"name": p.name, "created": local_backup.timestamp(p).isoformat(), "size": p.stat().st_size}
+                     for p in local_backup.available()]
+            return jsonify(files=files, folder=str(local_backup.directory()), warning=status.get("backup_error"))
+        data = request.get_json()
+        if data.get("confirm") is not True:
+            return jsonify(error="Confirm the restore first."), 400
+        with status_lock:
+            if status["running"] or other_download_running() or pipeline.title_search_running():
+                return jsonify(error="Wait for the current download to finish, then try again."), 409
+            result = local_backup.restore(data.get("name"))
+            status.pop("backup_error", None)
+            return jsonify(result)
+    except Exception as e:
+        return jsonify(error=f"Local backup error ({type(e).__name__}). Check the ZIP and close any open CSV files."), 400
+
+
 @app.route("/api/config", methods=["POST"])
 def set_config():
     data = request.get_json()
@@ -966,6 +993,10 @@ def set_config():
 
 def start_up(cfg: dict) -> bool:
     """What the app does by itself when it starts: Fetch new, if that option is on. True if a download started."""
+    try:
+        local_backup.weekly()
+    except Exception as e:
+        status["backup_error"] = f"Local backup failed ({type(e).__name__}). Check the data folder."
     start_highlights(cfg)  # the abstracts still without a key sentence (it waits for the download, if any)
     # first start: the welcome page starts the first download, with the settings you confirm there
     return bool(cfg.get("fetch_on_start")) and not needs_setup(cfg) and start_job(job_update)
