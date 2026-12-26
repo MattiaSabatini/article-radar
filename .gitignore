@@ -6,7 +6,8 @@ config.json
 data/
 
 # your backup copies: personal, keep them out of a public repository
-databackup/*.csv
+databackup/*
+!databackup/README.md
 
 # environments and caches
 .venv/
