@@ -208,6 +208,8 @@
       <button class="act" id="update">Fetch new</button>
       <select id="sort" aria-label="Sort this tab" title="Each tab remembers its order until you reload the page" autocomplete="off">
         <option value="date">Newest first</option><option value="date_asc">Oldest first</option>
+        <option value="published" class="publicationOrder" hidden disabled>Newest publication first</option>
+        <option value="published_asc" class="publicationOrder" hidden disabled>Oldest publication first</option>
         <option value="score" selected>Best match first</option><option value="score_asc">Worst match first</option>
       </select>
       <select id="jfilter" title="Show only one source"></select>
@@ -1001,7 +1003,7 @@ function card(p, personalized = true, query = "") {
   if (p.journal) sub.appendChild(el("span", "tag", p.journal));
   if (!p.has_abstract) sub.appendChild(el("span", "tag warn", "no abstract, ranked by title"));
   appendMatches(sub, p.authors || "", query);
-  sub.append(` · ${p.published.slice(0, 10)}${p.categories ? " · " + p.categories : ""}`);
+  sub.append(` · ${p.published?.slice(0, 10) || "Date unknown"}${p.categories ? " · " + p.categories : ""}`);
 
   body.append(paperTitle(p, query), sub);
   if (p.has_abstract) addAbstract(body, p, query);
@@ -1257,6 +1259,9 @@ function showView(name) {
     const voted = view === "liked" || view === "disliked";
     sort.querySelector('[value="date"]').textContent = view === "saved" ? "Recently saved" : voted ? "Recently voted" : "Newest first";
     sort.querySelector('[value="date_asc"]').textContent = view === "saved" ? "First saved" : voted ? "First voted" : "Oldest first";
+    for (const option of sort.querySelectorAll(".publicationOrder")) {
+      option.hidden = option.disabled = !voted && view !== "saved";
+    }
     sort.value = sortByTab[view] || "score";
   }
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b.dataset.view === name));

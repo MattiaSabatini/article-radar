@@ -1,0 +1,89 @@
+// Run with node tests/test_tab_sort.js. Test the menu, tab memory and requests without a server.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const html = fs.readFileSync(path.join(__dirname, "../templates/index.html"), "utf8");
+const section = (start, end) => html.slice(html.indexOf(start), html.indexOf(end, html.indexOf(start)));
+const menu = section('<select id="sort"', "</select>");
+const options = Array.from(menu.matchAll(/<option value="(\w+)"([^>]*)>([^<]+)<\/option>/g),
+  ([, value, attrs, textContent]) => ({
+    value, attrs, textContent, hidden: attrs.includes("hidden"), disabled: attrs.includes("disabled"),
+  }));
+const nodes = Object.fromEntries([...html.matchAll(/ id="([^"]+)"/g)]
+  .map(([, id]) => [id, {value: "", style: {}, replaceChildren() {}}]));
+const $ = id => nodes[id];
+const tabs = Object.fromEntries([...html.matchAll(/ data-view="([^"]+)"/g)]
+  .map(([, view]) => [view, {dataset: {view}, classList: {toggle() {}}}]));
+const sort = $("sort");
+sort.value = options.find(o => o.attrs.includes("selected")).value;
+sort.querySelector = selector => options.find(o => selector === '[value="' + o.value + '"]');
+sort.querySelectorAll = selector => options.filter(o => o.attrs.includes('class="' + selector.slice(1) + '"'));
+const noop = () => {};
+let request;
+const page = vm.createContext({
+  $, window: {}, document: {querySelectorAll: () => Object.values(tabs)}, clearTimeout, setTimeout, URLSearchParams,
+  loadSchedule: noop, loadInfo: noop, loadDesktop: noop, loadPhone: noop, loadBackups: noop, banner: noop,
+  showCount: noop, checkEmpty: noop, voteWrites: Promise.resolve(), bookmarkWrites: new Set(),
+  async api(url) {
+    request = Object.fromEntries(new URL(url, "http://localhost").searchParams);
+    return {papers: [], has_more: true, total: 500, snapshot: "tab-" + request.view, next_offset: 200};
+  },
+});
+vm.runInContext([
+  section('let view = "new";', "const $ ="),
+  section("const searchKey =", "function appendMatches("),
+  section("let loadSeq =", "/* ---------- background jobs"),
+  section("function showView(name)", "async function loadBackups()"),
+  section('document.querySelectorAll(".tab").forEach((b) => { b.onclick', "async function requestDownload"),
+].join("\n"), page);
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const published = options.filter(o => o.value.startsWith("published"));
+
+async function test() {
+  assert.deepEqual(published.map(o => o.value), ["published", "published_asc"]);
+  assert(published.every(o => o.hidden && o.disabled));
+  const choices = {liked: "published", saved: "published_asc", archive: "date", disliked: "published_asc",
+    new: "score_asc", seeds: "date", unvoted: "date_asc"};
+  for (const [tab, choice] of Object.entries(choices)) {
+    tabs[tab].onclick();
+    await tick();
+    const history = ["liked", "disliked", "saved"].includes(tab);
+    assert.equal(request.sort, history ? "date" : "score");
+    assert(published.every(o => o.hidden === !history && o.disabled === !history));
+    assert.equal(sort.querySelector('[value="date"]').textContent,
+      tab === "saved" ? "Recently saved" : history ? "Recently voted" : "Newest first");
+    sort.value = choice;
+    sort.onchange();
+    await tick();
+    assert.equal(request.sort, choice);
+    assert.equal(request.view, tab);
+    assert(!request.snapshot);
+    tabs.settings.onclick();
+    assert(sort.hidden);
+  }
+  for (const [tab, choice] of Object.entries(choices).reverse()) {
+    tabs[tab].onclick();
+    await tick();
+    assert(!sort.hidden);
+    assert.equal(sort.value, choice);
+    assert.equal(request.sort, choice);
+    $("jfilter").value = "Science";
+    $("jfilter").onchange();
+    await tick();
+    assert.equal(request.journal, "Science");
+    assert.equal(request.sort, choice);
+    if (tab === "saved" || tab === "disliked") {
+      await $("more").onclick();
+      assert.equal(request.snapshot, "tab-" + tab);
+      assert.equal(request.sort, choice);
+      sort.value = "published";
+      sort.onchange();
+      await tick();
+      assert.equal(request.sort, "published");
+      assert(!request.snapshot);
+    }
+  }
+  console.log("Tab sorting, publication options, filters and Show more passed");
+}
+test().catch(error => { console.error(error); process.exitCode = 1; });

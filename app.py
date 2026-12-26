@@ -739,6 +739,17 @@ def source_condition(journal: str) -> tuple[str, list]:
 
 
 SORTS = ("date", "date_asc", "score", "score_asc")
+PUBLICATION_SORTS = {"published": "DESC", "published_asc": "ASC"}
+
+
+def history_order(view: str, sort: str) -> str:
+    """Order votes or saves, keeping their usual order for equal publication times."""
+    recent = "b.rowid DESC" if view == "saved" else "v.ts DESC, v.rowid ASC"
+    if sort in PUBLICATION_SORTS:
+        # Undated papers come last in both directions. Only use the fixed SQL keywords above.
+        published = "COALESCE(p.published, '')"
+        return f" ORDER BY {published} = '', {published} {PUBLICATION_SORTS[sort]}, {recent}"
+    return " ORDER BY " + recent
 
 
 def arrange(items: list, sort: str, score_of) -> list:
@@ -840,9 +851,11 @@ def papers():
 
     `sort`: "date" (newest first), "date_asc" (oldest first), "score" (best match first) or "score_asc"
     (worst match first). "date" is each tab's own newest-first order: New by publication date, Liked and Discarded by
-    when you voted, Read later by save order, Seeds by when they were added. New and Unvoted are papers not voted
-    on yet, whatever its date or how it got here: New the ones that reached the radar in the last `new_days`
-    days, Unvoted all the older ones. New, Unvoted, Archive, Read later and Discarded support `offset`.
+    when you voted, Read later by save order, Seeds by when they were added. Liked, Discarded and Read later also
+    accept "published" (newest publication first) and "published_asc" (oldest first).
+    New and Unvoted are papers not voted on yet. New shows papers that reached the radar in the
+    last `new_days` days and meet the match threshold. Unvoted holds the rest.
+    New, Unvoted, Archive, Read later and Discarded support `offset`.
     Show more sends the snapshot and next_offset of the previous response. Older clients
     can still POST the IDs already shown for Read later or Discarded.
     """
@@ -858,7 +871,7 @@ def papers():
     sort = request.args.get("sort", "score")  # the page opens on Best match first too
     journal = request.args.get("journal", "")
     query = request.args.get("q", "").strip()
-    if sort not in SORTS:
+    if sort not in SORTS and not (view in ("liked", "disliked", "saved") and sort in PUBLICATION_SORTS):
         sort = "date"
     key = (view, sort, journal, query)
     token = request.args.get("snapshot")
@@ -905,12 +918,9 @@ def papers():
         elif view in ("disliked", "saved"):
             if view == "saved":
                 sql = "SELECT p.id FROM bookmarks b JOIN papers p ON p.id=b.paper_id WHERE 1=1"
-                order = " ORDER BY b.rowid DESC"
             else:
-                # Votes can share a timestamp. Preserve their original insertion order on ties.
                 sql = "SELECT p.id FROM votes v JOIN papers p ON p.id=v.paper_id WHERE v.label=-1"
-                order = " ORDER BY v.ts DESC, v.rowid ASC"
-            ids = [r[0] for r in c.execute(sql + src_sql + order, src_params)]
+            ids = [r[0] for r in c.execute(sql + src_sql + history_order(view, sort), src_params)]
             if shown is not None:
                 legacy_total = len(ids)
                 ids = [pid for pid in ids if pid not in shown]
@@ -920,7 +930,7 @@ def papers():
         elif view == "liked":  # date order = most recently voted first
             rows = c.execute(
                 f"SELECT {COLS} FROM papers p JOIN votes v ON v.paper_id=p.id "
-                "WHERE v.label=1" + src_sql + " ORDER BY v.ts DESC", src_params,
+                "WHERE v.label=1" + src_sql + history_order(view, sort), src_params,
             ).fetchall()
             out = pack(rows, scores)
             by_score(out)

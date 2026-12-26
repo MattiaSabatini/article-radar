@@ -129,6 +129,45 @@ class PaginationTests(unittest.TestCase):
         self.assertEqual(self.ids(self.page(discarded, view="disliked")), ["2", "4"])
         self.assertEqual(self.rank.call_count, 2)
 
+    def test_publication_order_is_independent_of_vote_save_and_score_order(self):
+        with db.db() as c:
+            c.executemany("UPDATE papers SET published=? WHERE id=?", [
+                ("2026-03-01", "0"), ("2021-01-02", "1"), ("2025-04-04", "2"),
+                ("2025-04-04", "3"), (None, "4"), ("", "6")])
+            for day, pid in enumerate("132046", 1):
+                c.execute("INSERT INTO votes(paper_id,label,ts) VALUES(?,1,?)", (pid, f"2026-06-{day:02d}"))
+                c.execute("INSERT INTO bookmarks VALUES(?)", (pid,))
+        with patch.object(app, "PAGE_SIZE", 10):
+            for view in ("liked", "saved", "disliked"):
+                if view == "disliked":
+                    with db.db() as c:
+                        c.execute("UPDATE votes SET label=-1")
+                for sort, expected in [("published", "023164"), ("published_asc", "123064"),
+                                       ("date", "640231"), ("date_asc", "132046"), ("score", "012346")]:
+                    with self.subTest(view=view, sort=sort):
+                        self.assertEqual(self.ids(self.page(view=view, sort=sort)), list(expected))
+                filtered = self.page(view=view, sort="published_asc", q="space", journal="A")
+                self.assertEqual(self.ids(filtered), list("2064"))
+
+    def test_publication_order_pages_keep_ties_and_restart_when_direction_changes(self):
+        with db.db() as c:
+            c.execute("UPDATE papers SET published='2020-01-01' WHERE id IN ('1','2','3')")
+            c.execute("INSERT INTO bookmarks SELECT id FROM papers ORDER BY id")
+            c.execute("INSERT INTO votes(paper_id,label,ts) SELECT id,-1,'2026-05-01' FROM papers ORDER BY id")
+        for view, tied in (("saved", "321"), ("disliked", "123")):
+            with self.subTest(view=view):
+                first = self.page(view=view, sort="published")
+                second = self.page(first, view=view, sort="published")
+                self.assertEqual(self.ids(first) + self.ids(second), list("0456"))
+                self.page(second, view=view, sort="published_asc", status=410)
+                oldest = self.page(view=view, sort="published_asc")
+                following = self.page(oldest, view=view, sort="published_asc")
+                self.assertEqual(self.ids(oldest) + self.ids(following), list(tied + "6"))
+                third = self.page(second, view=view, sort="published")
+                last = self.page(third, view=view, sort="published")
+                self.assertEqual(self.ids(third) + self.ids(last), list(tied))
+                self.assertFalse(last["has_more"])
+
     def test_expired_or_mismatched_list_never_mixes_rankings(self):
         with patch.object(app, "MAX_SNAPSHOTS", 2):
             first = self.page()
