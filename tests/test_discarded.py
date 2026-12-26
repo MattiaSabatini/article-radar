@@ -1,4 +1,4 @@
-"""Discarded should load only one page of details, even for searches and re-ranked results."""
+"""Vote lists should load only one page of details, even for searches and re-ranked results."""
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,8 +35,8 @@ class DiscardedTests(unittest.TestCase):
                           [(str(i), -1 if i < 405 else 1) for i in range(406)])
         self.client = app.app.test_client()
 
-    def page(self, *, shown=None, **args):
-        params = dict(view="disliked", **args)
+    def page(self, *, view="disliked", shown=None, **args):
+        params = dict(view=view, **args)
         if shown is None:
             res = self.client.get("/api/papers", query_string=params)
         else:
@@ -73,6 +73,32 @@ class DiscardedTests(unittest.TestCase):
         last = self.page(journal="Test Journal", shown=self.ids(first))
         self.assertEqual(self.ids(last), ["3", "1"])
         self.assertFalse(last["has_more"])
+
+    def test_liked_pages_and_search_include_all_matches_without_embeddings(self):
+        with db.db() as c:
+            c.execute("UPDATE votes SET label=-label")
+        for sort in ("published", "published_asc", "score", "score_asc"):
+            args = dict(view="liked", sort=sort)
+            with self.subTest(sort=sort), patch.object(app, "pack", wraps=app.pack) as pack:
+                first = self.page(**args)
+                self.assertEqual(first["total"], 405)
+                self.assertTrue(first["snapshot"])
+                second = self.page(**args, snapshot=first["snapshot"], offset=first["next_offset"])
+                last = self.page(**args, snapshot=second["snapshot"], offset=second["next_offset"])
+                self.assertEqual([len(call.args[0]) for call in pack.call_args_list], [200, 200, 5])
+                self.assertEqual([p["has_more"] for p in (first, second, last)], [True, True, False])
+                expected = list(map(str, range(405)))
+                if sort == "score":
+                    expected.reverse()
+                self.assertEqual(self.ids(first) + self.ids(second) + self.ids(last), expected)
+        filtered = self.page(view="liked", journal="Test Journal", sort="published")
+        self.assertEqual(filtered["total"], 202)
+        self.assertNotIn("401", self.ids(filtered))
+        found = self.page(view="liked", q="Rare term", journal="Test Journal")
+        self.assertEqual(self.ids(found), ["401"])
+        self.assertIsNone(found["snapshot"])
+        self.assertEqual(self.ids(self.page(view="liked", q="Author Z")), ["403"])
+        self.assertEqual(self.ids(self.page(view="liked", q="Paper 405")), [])
 
     def test_search_matches_literal_phrases_in_all_three_fields(self):
         with db.db() as c:

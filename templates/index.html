@@ -848,24 +848,16 @@ function reflectVote(id, label) {
     if (tag) showRating(tag, label);
   }
   // Keep the original position if a vote from Similar papers is toggled or undone.
-  if (["new", "unvoted", "disliked"].includes(view)) {
+  const requiredVote = {new: 0, unvoted: 0, liked: 1, disliked: -1}[view];
+  if (requiredVote !== undefined) {
     for (const card of $("list").querySelectorAll(".card:not(.gone)")) {
       if (card.dataset.id !== id) continue;
-      card.hidden = view === "disliked" ? label !== -1 : !!label;
+      card.hidden = (label ?? 0) !== requiredVote;
       showCount();
       checkEmpty();
       break;
     }
   }
-}
-
-function refreshAfterRelatedVote() {
-  // Liked is a single, unpaged list. Open ranked pages stay in their original order.
-  if (view === "liked") {
-    if (!$("similar").open) { load(); return; }
-    refreshAfterSimilar = true;
-  }
-  loadInfo();
 }
 
 function relatedActions(paper) {
@@ -879,8 +871,8 @@ function relatedActions(paper) {
         const label = button.classList.contains("on") ? 0 : value;
         sendVote(paper, label, actions, result => {
           reflectVote(paper.id, label);
-          refreshAfterRelatedVote();
-          if (result.undo) offerUndo(result, label, paper, null, refreshAfterRelatedVote);
+          loadInfo();
+          if (result.undo) offerUndo(result, label, paper, null, loadInfo);
         });
       };
       actions.append(button);

@@ -129,6 +129,30 @@ class PaginationTests(unittest.TestCase):
         self.assertEqual(self.ids(self.page(discarded, view="disliked")), ["2", "4"])
         self.assertEqual(self.rank.call_count, 2)
 
+    def test_liked_pages_skip_changed_votes_keep_scores_and_show_current_bookmarks(self):
+        with db.db() as c:
+            c.execute("INSERT INTO votes(paper_id,label) SELECT id,1 FROM papers")
+        first = self.page(view="liked")
+        self.assertEqual(self.ids(first), ["0", "1"])
+        self.vote("0", -1)  # already displayed
+        self.vote("2", 0)   # removed before the next page
+        self.vote("3", -1)
+        self.client.post("/api/bookmark", json={"id": "4", "saved": True})
+        self.scores.update({str(i): i for i in range(7)})
+        self.insert([7])
+        self.vote("7", 1)
+        self.scores["7"] = 100
+        second = self.page(first, view="liked")
+        self.assertEqual(self.ids(second), ["4", "5"])
+        self.assertEqual(second["papers"][0]["score"], 86)
+        self.assertTrue(second["papers"][0]["saved"])
+        self.assertEqual(second["next_offset"], 6)
+        last = self.page(second, view="liked")
+        self.assertEqual(self.ids(last), ["6"])
+        self.assertFalse(last["has_more"])
+        self.rank.assert_called_once()
+        self.assertEqual(self.ids(self.page(view="liked")), ["7", "6"])
+
     def test_publication_order_is_independent_of_vote_save_and_score_order(self):
         with db.db() as c:
             c.executemany("UPDATE papers SET published=? WHERE id=?", [
@@ -156,8 +180,11 @@ class PaginationTests(unittest.TestCase):
             c.execute("UPDATE papers SET published='2020-01-01' WHERE id IN ('1','2','3')")
             c.execute("INSERT INTO bookmarks SELECT id FROM papers ORDER BY id")
             c.execute("INSERT INTO votes(paper_id,label,ts) SELECT id,-1,'2026-05-01' FROM papers ORDER BY id")
-        for view, tied in (("saved", "321"), ("disliked", "123")):
+        for view, tied in (("saved", "321"), ("disliked", "123"), ("liked", "123")):
             with self.subTest(view=view):
+                if view == "liked":
+                    with db.db() as c:
+                        c.execute("UPDATE votes SET label=1")
                 first = self.page(view=view, sort="published")
                 second = self.page(first, view=view, sort="published")
                 self.assertEqual(self.ids(first) + self.ids(second), list("0456"))

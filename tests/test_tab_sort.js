@@ -22,17 +22,20 @@ sort.querySelectorAll = selector => options.filter(o => o.attrs.includes('class=
 const noop = () => {};
 let request;
 const page = vm.createContext({
-  $, window: {}, document: {querySelectorAll: () => Object.values(tabs)}, clearTimeout, setTimeout, URLSearchParams,
+  $, window: {}, document: {querySelectorAll: s => s === ".tab" ? Object.values(tabs) : []},
+  clearTimeout, setTimeout, URLSearchParams,
   loadSchedule: noop, loadInfo: noop, loadDesktop: noop, loadPhone: noop, loadBackups: noop, banner: noop,
   showCount: noop, checkEmpty: noop, voteWrites: Promise.resolve(), bookmarkWrites: new Set(),
   async api(url) {
     request = Object.fromEntries(new URL(url, "http://localhost").searchParams);
-    return {papers: [], has_more: true, total: 500, snapshot: "tab-" + request.view, next_offset: 200};
+    const end = Math.min(500, Number(request.offset || 0) + 200);
+    return {papers: [], has_more: end < 500, total: 500, snapshot: "tab-" + request.view, next_offset: end};
   },
 });
 vm.runInContext([
   section('let view = "new";', "const $ ="),
   section("const searchKey =", "function appendMatches("),
+  section("function reflectVote(", "function relatedActions("),
   section("let loadSeq =", "/* ---------- background jobs"),
   section("function showView(name)", "async function loadBackups()"),
   section('document.querySelectorAll(".tab").forEach((b) => { b.onclick', "async function requestDownload"),
@@ -75,15 +78,33 @@ async function test() {
     await tick();
     assert.equal(request.journal, "Science");
     assert.equal(request.sort, choice);
-    if (tab === "saved" || tab === "disliked") {
+    if (tab === "saved" || tab === "disliked" || tab === "liked") {
+      assert.equal($("more").style.display, "block");
       await $("more").onclick();
       assert.equal(request.snapshot, "tab-" + tab);
+      assert.equal(request.offset, "200");
       assert.equal(request.sort, choice);
-      sort.value = "published";
+      if (tab === "liked") {
+        const card = {dataset: {id: "p"}};
+        $("list").querySelectorAll = () => [card];
+        page.reflectVote("p", -1);
+        assert(card.hidden);
+        page.reflectVote("p", 1); // undo from Similar papers
+        assert(!card.hidden);
+        page.reflectVote("p", 0);
+        assert(card.hidden);
+      }
+      await $("more").onclick();
+      assert.equal(request.offset, "400");
+      assert.equal(request.snapshot, "tab-" + tab);
+      assert.equal($("more").style.display, "none");
+      const next = choice === "published" ? "published_asc" : "published";
+      sort.value = next;
       sort.onchange();
       await tick();
-      assert.equal(request.sort, "published");
+      assert.equal(request.sort, next);
       assert(!request.snapshot);
+      assert.equal($("more").style.display, "block");
     }
   }
   console.log("Tab sorting, publication options, filters and Show more passed");

@@ -65,7 +65,9 @@ Next time, open the app from the desktop icon (on Linux also from the applicatio
   selected button again to clear your vote. **Undo** is available for five seconds, even after closing the
   dialog. Voting updates your preferences and keeps the results in similarity order. Seeds are read-only here.
 - **Show more** continues the original order and match scores in **New**, **Unvoted**, **Archive**,
-  **Discarded** and **Read later**, up to 200 papers at a time. Votes are saved immediately.
+  **Liked**, **Discarded** and **Read later**, up to 200 papers at a time. Searches, source filters
+  and sorting apply to the entire list. Votes are saved immediately. If you like another paper
+  in **Similar papers** while browsing **Liked**, select **Liked** again to see it in the list.
   Click the active tab again, switch tabs, reload the page or change the search, source or sort order
   for an updated ranking. Article Radar remembers the IDs and scores of up to eight recent lists in
   memory. If a list expires, select the tab again to start fresh.

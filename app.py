@@ -740,6 +740,7 @@ def source_condition(journal: str) -> tuple[str, list]:
 
 SORTS = ("date", "date_asc", "score", "score_asc")
 PUBLICATION_SORTS = {"published": "DESC", "published_asc": "ASC"}
+VOTE_LABELS = {"liked": 1, "disliked": -1}
 
 
 def history_order(view: str, sort: str) -> str:
@@ -779,9 +780,9 @@ def page_rows(c, page, *, with_votes=False, view=None):
             condition += " AND p.later IS NULL"
     elif view == "saved":
         condition = " AND EXISTS(SELECT 1 FROM bookmarks b WHERE b.paper_id=p.id)"
-    elif view == "disliked":
+    elif view in VOTE_LABELS:
         joins = JOINS
-        condition = " AND v.label=-1"
+        condition = f" AND v.label={VOTE_LABELS[view]}"
     rows = c.execute(f"SELECT {fields} FROM papers p {joins} WHERE p.id IN ({marks}){condition}", page)
     by_id = {r["id"]: r for r in rows}
     return [by_id[pid] for pid in page if pid in by_id]
@@ -855,7 +856,7 @@ def papers():
     accept "published" (newest publication first) and "published_asc" (oldest first).
     New and Unvoted are papers not voted on yet. New shows papers that reached the radar in the
     last `new_days` days and meet the match threshold. Unvoted holds the rest.
-    New, Unvoted, Archive, Read later and Discarded support `offset`.
+    New, Unvoted, Archive, Read later, Liked and Discarded support `offset`.
     Show more sends the snapshot and next_offset of the previous response. Older clients
     can still POST the IDs already shown for Read later or Discarded.
     """
@@ -873,7 +874,7 @@ def papers():
     query = request.args.get("q", "").strip()
     if sort not in SORTS and not (view in ("liked", "disliked", "saved") and sort in PUBLICATION_SORTS):
         sort = "date"
-    if view in ("liked", "disliked"):
+    if view in VOTE_LABELS:
         # Older clients may still send the generic date keys for these tabs.
         sort = {"date": "published", "date_asc": "published_asc"}.get(sort, sort)
     key = (view, sort, journal, query)
@@ -889,8 +890,6 @@ def papers():
         src_sql += (" AND (p.title LIKE ? ESCAPE '!' OR p.abstract LIKE ? ESCAPE '!'"
                     " OR p.authors LIKE ? ESCAPE '!')")
         src_params.extend([f"%{literal}%"] * 3)
-    by_score = lambda out: arrange(out, sort, lambda p: p["score"])  # every order; stable: date order on ties
-
     with db.db() as c:
         c.execute("BEGIN")
         personalized = True
@@ -918,26 +917,19 @@ def papers():
             ids = [r["id"] for r in rows]
             arrange(ids, sort, by_match)
 
-        elif view in ("disliked", "saved"):
+        elif view in VOTE_LABELS or view == "saved":
+            # Sort and filter the full list, then load abstracts only for the requested page.
             if view == "saved":
                 sql = "SELECT p.id FROM bookmarks b JOIN papers p ON p.id=b.paper_id WHERE 1=1"
             else:
-                sql = "SELECT p.id FROM votes v JOIN papers p ON p.id=v.paper_id WHERE v.label=-1"
+                sql = "SELECT p.id FROM votes v JOIN papers p ON p.id=v.paper_id WHERE v.label=?"
+                src_params = [VOTE_LABELS[view], *src_params]
             ids = [r[0] for r in c.execute(sql + src_sql + history_order(view, sort), src_params)]
             if shown is not None:
                 legacy_total = len(ids)
                 ids = [pid for pid in ids if pid not in shown]
                 offset = 0
             arrange(ids, sort, lambda pid: round(scores.get(pid, 0.0), 1))
-
-        elif view == "liked":
-            rows = c.execute(
-                f"SELECT {COLS} FROM papers p JOIN votes v ON v.paper_id=p.id "
-                "WHERE v.label=1" + src_sql + history_order(view, sort), src_params,
-            ).fetchall()
-            out = pack(rows, scores)
-            by_score(out)
-            return jsonify(papers=out, total=len(out))
 
         elif view == "seeds":  # date order = most recently added first
             rows = c.execute(
@@ -946,7 +938,7 @@ def papers():
                 src_params,
             ).fetchall()
             out = pack(rows, scores)
-            by_score(out)
+            arrange(out, sort, lambda p: p["score"])
             return jsonify(papers=out, total=len(out))
 
         else:  # Archive
