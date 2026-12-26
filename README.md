@@ -69,7 +69,9 @@ Next time, open the app from the desktop icon (on Linux also from the applicatio
   Click the active tab again, switch tabs, reload the page or change the search, source or sort order
   for an updated ranking. Article Radar remembers the IDs and scores of up to eight recent lists in
   memory. If a list expires, select the tab again to start fresh.
-- **Fetch new** downloads the latest papers at once; a progress bar shows how far it is.
+- **Fetch new** downloads the latest papers. The progress bar stops at 99% until the server confirms
+  completion, then the results replace it. If the connection drops, the page retries the status check
+  every three seconds. Checking progress never starts another download.
 - Each tab remembers its sort order until you reload or close the page. **Liked** and **Discarded**
   start with your most recent votes, **Read later** with your most recent saves, and the other lists
   with **Best match first**. The search box looks in titles, abstracts and authors of the open tab.

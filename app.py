@@ -153,7 +153,7 @@ def start_job(fn, *, reservation=None) -> bool:
             status["error"] = f"{type(e).__name__}: {e}"
         finally:
             with status_lock:
-                status["running"] = False
+                status.update(running=False, progress=None, step="")
 
     try:
         threading.Thread(target=runner, daemon=True).start()
@@ -187,8 +187,8 @@ def step(name: str, done: int = 0, total: int = 0) -> None:
     k = names.index(name)
     part = min(done, total) / total if total else 0.0
     value = sum(w for _, w in UPDATE_STEPS[:k]) + UPDATE_STEPS[k][1] * part
-    status["progress"] = round(max(value, status["progress"]), 3)  # it never goes back
-    status["step"] = f"Step {k + 1} of {len(UPDATE_STEPS)}: {name}"
+    # Finishing the last batch can still leave state to save before the worker exits.
+    status.update(progress=max(value, status["progress"]), step=f"Step {k + 1} of {len(UPDATE_STEPS)}: {name}")
 
 
 def ensure_lookbacks(all_journals: list, contact: str = "") -> bool:

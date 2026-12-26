@@ -46,6 +46,31 @@ class DownloadJobTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertFalse(app.status["running"])
 
+    def test_progress_clears_after_failure_and_success(self):
+        samples = []
+
+        def working(automatic):
+            samples.append(app.status["progress"])
+            app.status.update(progress=0.0)
+            app.step("Embeddings", 999, 1000)
+            if self.update.call_count == 1:
+                raise RuntimeError("interrupted")
+            samples.append(app.status["progress"])
+            app.step("Embeddings", 1, 1)
+
+        self.update.side_effect = working
+        for failed in (True, False):
+            self.assertTrue(self.client.post("/api/update", json={}).get_json()["started"])
+            self.wait_done()
+            status = self.client.get("/api/status").get_json()
+            self.assertEqual(bool(status["error"]), failed)
+            self.assertFalse(status["running"])
+            self.assertIsNone(status["progress"])
+            self.assertEqual(status["step"], "")
+        self.assertEqual(samples[:2], [None, None])
+        self.assertGreater(samples[2], 0.99)
+        self.assertLess(samples[2], 1)
+
     def test_running_manual_job_excludes_scheduled_job_and_records_no_success(self):
         entered, finish = threading.Event(), threading.Event()
 

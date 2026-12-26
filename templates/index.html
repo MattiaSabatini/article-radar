@@ -218,7 +218,12 @@
 
 <main>
   <div id="banner" role="status"></div>
-  <div id="progress" hidden><div class="bar"><div class="fill" id="progressFill"></div></div><span id="progressText"></span></div>
+  <div id="progress" hidden>
+    <div class="bar" role="progressbar" aria-label="Download progress" id="progressBar">
+      <div class="fill" id="progressFill"></div>
+    </div>
+    <span id="progressText"></span>
+  </div>
   <!-- first start: the author's settings, filled in, to confirm or change (POST /api/setup) -->
   <section class="panel" id="setup" hidden>
     <h3 style="margin-top:4px">Welcome to Article Radar</h3>
@@ -515,7 +520,6 @@
 let view = "new";
 // Page-local choices. The date order in these lists is the time of the vote or save.
 const sortByTab = {liked: "date", disliked: "date", saved: "date"};
-let polling = null;
 let cfg = null;           // config as loaded from the server (journals list is edited in place)
 let paging = null, listInUse = false;
 let writeSeq = 0;  // detect changes that overlap a page request
@@ -1127,45 +1131,62 @@ function updateAfterFetch(s) {
   loadInfo();
 }
 
-async function poll(initial = false) {
-  const s = await api("/api/status");
-  banner(s.error || (s.running ? "⏳ " + s.message : s.message), !!s.error);
-  ["update", "addSeed", "backfill"].forEach((id) => { $(id).disabled = s.running; });
-  $("update").classList.toggle("running", !!s.running);
-  showProgress(s);
-  if (!s.running) {
-    clearInterval(polling); polling = null;
-    if (!s.error && !initial) updateAfterFetch(s);
-    if (s.background && !bgTimer) bgTimer = setTimeout(bgPoll, 10000);
-  }
-}
-// The bar under the banner while Fetch new runs: which step, and how far the whole download is.
+// The final batch can reach 100% before the server has finished saving the result.
 function showProgress(s) {
-  const on = !!s.running && s.progress !== null && s.progress !== undefined;
+  const bar = $("progressBar"), text = $("progressText");
+  const on = s.running && !s.error && Number.isFinite(s.progress);
   $("progress").hidden = !on;
-  if (!on) return;
-  const pct = Math.round(s.progress * 100);
-  $("progressFill").style.width = pct + "%";
-  $("progressText").textContent = `${s.step} · ${pct}%`;
-}
-// After a Fetch the missing abstracts are searched on arXiv in the background (slow: one request every 3 s).
-// Report new abstracts without replacing a list that is already being read.
-let bgTimer = null;
-async function bgPoll() {
-  const s = await api("/api/status");
-  bgTimer = null;
-  if (s.running) { startPolling(); return; }
-  if (s.background) {
-    banner(`${s.message} · ⏳ ${s.background}`, false);
-    bgTimer = setTimeout(bgPoll, 10000);
-  } else {
-    banner(s.message, !!s.error);
-    if (!s.error) updateAfterFetch(s);
+  if (!on) {
+    $("progressFill").style.width = "0%";
+    text.textContent = "";
+    bar.removeAttribute("aria-valuenow");
+    bar.removeAttribute("aria-valuetext");
+    return;
   }
+  const pct = Math.min(99, Math.max(0, Math.round(s.progress * 100)));
+  $("progressFill").style.width = pct + "%";
+  text.textContent = `${s.step} · ${pct}%`;
+  bar.setAttribute("aria-valuenow", pct);
+  bar.setAttribute("aria-valuetext", text.textContent);
 }
-function startPolling(initial = false) {
-  if (!polling) polling = setInterval(poll, 1000);
-  poll(initial);
+
+// One timer covers both the download and the slower background search for abstracts.
+let pollTimer, pollSeq = 0;
+async function startPolling(initial = false, backgroundOnly = false) {
+  clearTimeout(pollTimer);
+  const mine = ++pollSeq;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  let s;
+  try {
+    const response = await fetch("/api/status", {cache: "no-store", signal: controller.signal});
+    if (!response.ok) throw new Error();
+    s = await response.json();
+    if (typeof s?.running !== "boolean") throw new Error();
+  } catch {
+    if (mine !== pollSeq) return;
+    banner("Could not check download progress. Retrying in 3 seconds…", true);
+    pollTimer = setTimeout(() => startPolling(initial, backgroundOnly), 3000);
+    return;
+  } finally {
+    clearTimeout(timeout);
+  }
+  if (mine !== pollSeq) return;
+  ["update", "addSeed", "backfill"].forEach((id) => { $(id).disabled = s.running; });
+  $("update").classList.toggle("running", s.running);
+  showProgress(s);
+  if (s.running) {
+    banner(s.error || "⏳ " + s.message, !!s.error);
+    pollTimer = setTimeout(() => startPolling(), 1000);
+    return;
+  }
+  if (s.background) pollTimer = setTimeout(() => startPolling(false, true), 10000);
+  if (backgroundOnly && s.background && !s.error) {
+    banner(`${s.message} · ⏳ ${s.background}`, false);
+    return;
+  }
+  banner(s.error || s.message, !!s.error);
+  if (!s.error && !initial) updateAfterFetch(s);
 }
 
 /* ---------- wiring ---------- */
