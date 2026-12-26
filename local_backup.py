@@ -124,13 +124,19 @@ def _rotate() -> None:
         old.unlink()
 
 
+def _due(now: datetime) -> bool:
+    files = available()
+    return not files or now - timestamp(files[0]) >= PERIOD
+
+
 def weekly(now: datetime | None = None) -> Path | None:
-    """Run on startup and from the scheduled task, independently of download success."""
+    """Check at startup, hourly while running and before the scheduled download."""
     now = now or datetime.now(timezone.utc)
+    if not _due(now):
+        return None  # Most hourly checks need no database access.
     with db.db() as c:
         c.execute("BEGIN IMMEDIATE")  # serialize the app and scheduled task
-        files = available()
-        if files and now - timestamp(files[0]) < PERIOD:
+        if not _due(now):  # Another process may have finished a backup while we waited.
             return None
         data = _snapshot(c)
         if not any(data[k] for k in HISTORY):

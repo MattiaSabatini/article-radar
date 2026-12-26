@@ -176,8 +176,9 @@ Everything lives in `data/` (not in the repository):
 | `auto_fetch.log` | one line per automatic fetch (and digest) |
 | `backups/radar-*.zip` | up to three compressed local copies of your reading profile |
 
-**Local backups.** At startup and before the scheduled fetch, the app checks whether seven days have passed
-since the last backup. Once you have a reading history, it saves a ZIP on this computer and verifies it before
+**Local backups.** Article Radar checks for a backup at startup, every hour while running and before a scheduled
+fetch. The hourly check works even with automatic downloads disabled. Once you have a reading history, the app
+creates a local ZIP if there is no backup or the latest is at least seven days old. It verifies the ZIP before
 rotating older copies. Votes and seeds with dates, titles and identifiers, Read later, journals, deferred papers and
 digest history are included. Archives contain personal data in plain JSON inside the ZIP. Keep them private.
 Article Radar never uploads them. A backup on the same drive cannot protect against loss of that drive.

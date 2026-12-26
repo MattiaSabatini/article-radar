@@ -48,6 +48,68 @@ class LocalBackupTests(unittest.TestCase):
         with db.db() as c:
             return backup._snapshot(c)
 
+    def test_hourly_checks_without_downloads_keep_three_weekly_backups(self):
+        now = self.start
+        weekly = backup.weekly
+        created = []
+
+        def check_now():
+            path = weekly(now)
+            if path:
+                created.append(backup.timestamp(path))
+            return path
+
+        def sleep(seconds):
+            nonlocal now
+            self.assertEqual(seconds, 3600)
+            if now == self.start + timedelta(days=21):
+                raise StopIteration
+            now += timedelta(seconds=seconds)
+
+        self.replace(app, "status", {})
+        with patch.object(app, "time") as clock, patch.object(backup, "weekly", side_effect=check_now) as check, \
+                patch.object(app, "start_highlights"), patch.object(app, "start_job") as download:
+            clock.sleep.side_effect = sleep
+            self.assertFalse(app.start_up({"fetch_on_start": False}))
+            self.assertEqual(created, [self.start])
+            with self.assertRaises(StopIteration):
+                app.backup_watcher()
+            download.assert_not_called()
+            self.assertEqual(check.call_count, 1 + 21 * 24)
+        self.assertEqual(created, [self.start + timedelta(days=d) for d in (0, 7, 14, 21)])
+        self.assertEqual([backup.timestamp(p) for p in backup.available()], list(reversed(created[-3:])))
+
+    def test_hourly_check_recovers_from_a_temporary_failure(self):
+        self.replace(app, "status", {})
+        warnings = []
+
+        def sleep(seconds):
+            warnings.append(app.status.get("backup_error"))
+            if len(warnings) == 3:
+                raise StopIteration
+
+        results = [OSError("private path"), None]
+        with patch.object(app, "time") as clock, patch.object(backup, "weekly", side_effect=results) as check:
+            clock.sleep.side_effect = sleep
+            with self.assertRaises(StopIteration):
+                app.backup_watcher()
+            self.assertEqual(check.call_count, 2)
+        self.assertIsNone(warnings[0])
+        self.assertIn("OSError", warnings[1])
+        self.assertNotIn("private path", warnings[1])
+        self.assertIsNone(warnings[2])
+
+    def test_recent_backup_skips_database(self):
+        backup.weekly(self.start)
+        with patch.object(db, "db", side_effect=AssertionError("unexpected database access")):
+            self.assertIsNone(backup.weekly(self.start + timedelta(days=6, hours=23)))
+
+    def test_scheduled_backup_completed_while_waiting_prevents_duplicate(self):
+        first = backup.weekly(self.start)
+        with patch.object(backup, "available", side_effect=[[], [first]]):
+            self.assertIsNone(backup.weekly(self.start + timedelta(minutes=1)))
+        self.assertEqual(backup.available(), [first])
+
     def test_weekly_rotation_after_verification_only(self):
         first = backup.weekly(self.start)
         self.assertIsNone(backup.weekly(self.start + timedelta(days=6, hours=23)))

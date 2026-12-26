@@ -1252,12 +1252,25 @@ def set_config():
         return settings_error()
 
 
-def start_up(cfg: dict) -> bool:
-    """What the app does by itself when it starts: Fetch new, if that option is on. True if a download started."""
+def check_backup() -> None:
+    """Keep the app running if the local backup fails and retry at the next check."""
     try:
         local_backup.weekly()
+        status.pop("backup_error", None)
     except Exception as e:
         status["backup_error"] = f"Local backup failed ({type(e).__name__}). Check the data folder."
+
+
+def backup_watcher() -> None:
+    """The startup check has already run. Keep checking even with automatic downloads off."""
+    while True:
+        time.sleep(3600)
+        check_backup()
+
+
+def start_up(cfg: dict) -> bool:
+    """What the app does by itself when it starts: Fetch new, if that option is on. True if a download started."""
+    check_backup()
     start_highlights(cfg)  # the abstracts still without a key sentence (it waits for the download, if any)
     # first start: the welcome page starts the first download, with the settings you confirm there
     return bool(cfg.get("fetch_on_start")) and not needs_setup(cfg) and start_job(run_update_locked)
@@ -1320,6 +1333,7 @@ if __name__ == "__main__":
         sys.exit(0)
     db.init()
     start_up(load_config())  # in the background: the page shows its progress like a Fetch new pressed by hand
+    threading.Thread(target=backup_watcher, daemon=True).start()
     threading.Thread(target=rename_from_arxiv_radar, daemon=True).start()
     if not server:
         threading.Thread(target=idle_watcher, daemon=True).start()  # quits when the browser window is closed

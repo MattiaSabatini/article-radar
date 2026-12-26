@@ -449,7 +449,8 @@
 
     <section id="backupPanel" hidden>
       <h3>Local backups</h3>
-      <label>Article Radar keeps the last three weekly ZIPs on this PC. They include votes, seeds, Read later, paper titles
+      <label>Article Radar checks every hour while running and keeps the last three weekly ZIPs on this PC.
+        They include votes, seeds, Read later, paper titles
         and IDs, journals, deferred papers and digest history. No passwords, abstracts or embeddings are included.</label>
       <input id="backupFolder" type="text" readonly onclick="this.select()" aria-label="Local backup folder">
       <div class="row" style="margin-top:8px">
@@ -1179,7 +1180,7 @@ async function loadBackups() {
     list.hidden = !r.files.length;
     $("restoreBackup").disabled = !r.files.length;
     info.textContent = r.warning || (r.files.length ? "Newest first. Backups stay on this PC." :
-      "The first backup runs at startup or the next daily check once you have a reading history.");
+      "Once you have a reading history, the next check creates your first local backup.");
   } catch { info.textContent = "Could not read local backups."; }
 }
 
