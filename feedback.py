@@ -165,6 +165,10 @@ class Store:
 
             with db.db() as c:
                 known = {r["id"] for r in c.execute("SELECT id FROM papers")}
+                if self.kind == "seeds" and not desired.keys() <= known:
+                    # Resolve hand-edited arXiv links before comparing them with the stored seed IDs.
+                    aliases = db.arxiv_aliases(c)
+                    desired = {aliases.get(pid, pid): label for pid, label in desired.items()}
                 current = self._db_state(c)
                 if not desired and current:
                     self.last_mtime = None  # file emptied by mistake: regenerate it
@@ -186,9 +190,13 @@ class Store:
                     if pid not in known and not pid.startswith(JOURNAL_PREFIXES)}
 
     def apply_ids(self, labels: dict[str, int]) -> None:
+        if not labels:
+            return
         with db.db() as c:
+            # The download may have merged an arXiv preprint into a journal record by title.
+            aliases = db.arxiv_aliases(c)
             for pid, label in labels.items():
-                self._apply(c, pid, label)
+                self._apply(c, aliases.get(pid, pid), label)
 
 
 SEEDS = Store("seeds.csv", "seeds")

@@ -22,8 +22,8 @@ def save_papers(papers: list[dict], mark_new: bool = True) -> int:
     """Insert papers not yet stored. Returns how many were new. A stored paper that had no abstract gets the
     abstract of a new download of it.
 
-    A paper that is already stored (same id, same arXiv id, or same title) is not added
-    twice: a journal version and its arXiv preprint end up as one record.
+    Match a journal paper and its preprint by exact ID, then by arXiv ID. Fall back
+    to an unambiguous normalized title only when the identifiers do not conflict.
 
     mark_new: the papers count as "new to the radar" now (they show in the New tab). A backfill of old
     papers passes False, so they only go to the archive.
@@ -33,24 +33,34 @@ def save_papers(papers: list[dict], mark_new: bool = True) -> int:
     for p in papers:
         unique.setdefault(p["id"], {**DEFAULTS, **p})
 
-    new = []
+    if not unique:
+        return 0
+    new = 0
     with db() as c:
-        known = {r["id"]: r["abstract"] for r in c.execute("SELECT id, abstract FROM papers")}
-        by_title, restored = {}, {}
-        for r in c.execute("SELECT id, title, added, doi, arxiv_id FROM papers"):
+        known, by_title, restored, arxiv_ids = {}, {}, {}, {}
+        for r in c.execute("SELECT id, title, added, doi, arxiv_id, source, "
+                           "COALESCE(abstract,'')<>'' AS has_abstract FROM papers"):
+            known[r["id"]] = r["has_abstract"]
+            arxiv_ids[r["id"]] = r["arxiv_id"] or (r["id"] if r["source"] == "arxiv" else None)
             # A local backup has just a title and identifiers until the source returns the paper.
             if r["added"] == "":
                 restored[r["id"]] = r["id"]
                 if r["doi"]:
                     restored["doi:" + r["doi"]] = r["id"]
-                if r["arxiv_id"]:
-                    restored[r["arxiv_id"]] = r["id"]
-            key = _norm(r["title"])
+            key = _norm(r["title"] or "")
             if len(key) >= 15:
-                by_title.setdefault(key, r["id"])
+                if key in by_title:
+                    by_title[key] = None  # an ambiguous title cannot identify a seed
+                else:
+                    by_title[key] = r["id"]
 
+        aliases = dbmod.unique_aliases(arxiv_ids)
         for p in unique.values():
-            saved = restored.get(p["id"]) or restored.get(p["arxiv_id"])
+            aid = p["arxiv_id"] or (p["id"] if p["source"] == "arxiv" else None)
+            target = aid if aid in known else aliases.get(aid)
+            saved = restored.get(p["id"])
+            if p["id"] not in known and not saved:
+                saved = restored.get(target)
             if saved:
                 # Keep the original key so restored votes, seeds and digest history still refer to it.
                 c.execute(
@@ -58,39 +68,57 @@ def save_papers(papers: list[dict], mark_new: bool = True) -> int:
                     "added=:published,categories=:categories,url=:url,source=:source,journal=:journal,"
                     "doi=COALESCE(:doi,doi),arxiv_id=COALESCE(:arxiv_id,arxiv_id),embedding=NULL,hl=NULL "
                     "WHERE id=:saved AND added=''", {**p, "saved": saved})
-                known[saved] = p["abstract"]
+                known[saved] = bool(p["abstract"])
+                if aid and aid != saved:
+                    aliases[aid] = saved
+                    arxiv_ids[saved] = aid
                 continue
             if p["id"] in known:
+                # OpenAlex sometimes adds the preprint link after the journal paper was stored.
+                if aid and not arxiv_ids[p["id"]] and not target:
+                    c.execute("UPDATE papers SET arxiv_id=? WHERE id=?", (aid, p["id"]))
+                    arxiv_ids[p["id"]] = aid
+                    aliases[aid] = p["id"]
                 # downloaded again (every Fetch, the weekly deep pass): take the abstract if it was missing,
                 # since OpenAlex often adds it days after the paper itself
                 if p["abstract"] and not known[p["id"]]:
                     c.execute("UPDATE papers SET abstract=?, embedding=NULL, hl=NULL WHERE id=?", (p["abstract"], p["id"]))
-                    known[p["id"]] = p["abstract"]
+                    known[p["id"]] = True
                 continue
             key = _norm(p["title"])
-            target = p["arxiv_id"] if p["arxiv_id"] in known else (by_title.get(key) if len(key) >= 15 else None)
+            if not target and len(key) >= 15:
+                target = by_title.get(key)
+                # If both already have IDs, a unique match would have been found above.
+                if target and aid and arxiv_ids[target]:
+                    target = None
             if target:  # same paper under another source: merge what is new
                 c.execute(
                     "UPDATE papers SET journal=COALESCE(journal,?), doi=COALESCE(doi,?), "
                     "arxiv_id=COALESCE(arxiv_id,?) WHERE id=?",
-                    (p["journal"], p["doi"], p["arxiv_id"] or (p["id"] if p["source"] == "arxiv" else None), target),
+                    (p["journal"], p["doi"], aid, target),
                 )
+                if aid and aid != target:
+                    aliases[aid] = target
+                    arxiv_ids[target] = aid
                 if p["abstract"] and not known[target]:
                     c.execute("UPDATE papers SET abstract=?, embedding=NULL, hl=NULL WHERE id=?", (p["abstract"], target))
-                    known[target] = p["abstract"]
+                    known[target] = True
                 continue
             p["added"] = stamp if mark_new else p["published"]
-            new.append(p)
-            known[p["id"]] = p["abstract"]
+            # Insert before processing the next paper so a same-batch merge updates a real row.
+            c.execute(
+                "INSERT INTO papers(id,title,authors,abstract,published,categories,url,source,journal,doi,arxiv_id,added) "
+                "VALUES(:id,:title,:authors,:abstract,:published,:categories,:url,:source,:journal,:doi,:arxiv_id,:added)",
+                p,
+            )
+            new += 1
+            known[p["id"]] = bool(p["abstract"])
+            arxiv_ids[p["id"]] = aid
+            if aid and aid != p["id"]:
+                aliases[aid] = p["id"]
             if len(key) >= 15:
-                by_title[key] = p["id"]
-
-        c.executemany(
-            "INSERT INTO papers(id,title,authors,abstract,published,categories,url,source,journal,doi,arxiv_id,added) "
-            "VALUES(:id,:title,:authors,:abstract,:published,:categories,:url,:source,:journal,:doi,:arxiv_id,:added)",
-            new,
-        )
-    return len(new)
+                by_title[key] = None if key in by_title else p["id"]
+    return new
 
 
 def complete_abstracts(progress=None, title_limit: int = 0) -> int:
@@ -230,9 +258,21 @@ def set_votes(ids: list[str], label: int) -> None:
         )
 
 
-def add_seeds(ids: list[str]) -> None:
+def cached_seeds(ids: list[str]) -> set[str]:
+    """Requested IDs with a usable local record, including preprints stored under a journal ID."""
     with db() as c:
-        c.executemany("INSERT OR IGNORE INTO seeds(paper_id) VALUES(?)", [(i,) for i in ids])
+        aliases = dbmod.arxiv_aliases(c)
+        return {pid for pid in ids if c.execute(
+            "SELECT 1 FROM papers WHERE id=? AND embedding IS NOT NULL AND added IS NOT ''",
+            (aliases.get(pid, pid),),
+        ).fetchone()}
+
+
+def add_seeds(ids: list[str]) -> int:
+    with db() as c:
+        aliases = dbmod.arxiv_aliases(c)
+        return c.executemany("INSERT OR IGNORE INTO seeds(paper_id) SELECT id FROM papers WHERE id=?",
+                             [(aliases.get(pid, pid),) for pid in ids]).rowcount
 
 
 def load_embeddings(c=None) -> tuple[list[str], np.ndarray]:

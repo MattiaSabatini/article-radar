@@ -22,6 +22,24 @@ def ranking_revision(c: sqlite3.Connection) -> bytes:
     return c.execute("SELECT revision FROM ranking_state WHERE id=1").fetchone()[0]
 
 
+def arxiv_aliases(c: sqlite3.Connection) -> dict[str, str]:
+    return unique_aliases(dict(c.execute("SELECT id, arxiv_id FROM papers")))
+
+
+def unique_aliases(arxiv_ids: dict) -> dict[str, str]:
+    """Reverse the archive's ID -> arXiv ID links, skipping primary keys and ambiguous links."""
+    aliases, ambiguous = {}, set()
+    for pid, aid in arxiv_ids.items():
+        if not aid or aid in arxiv_ids:
+            continue
+        if aid in aliases:
+            ambiguous.add(aid)
+        aliases[aid] = pid
+    for aid in ambiguous:
+        del aliases[aid]
+    return aliases
+
+
 def _init_ranking_state(c: sqlite3.Connection) -> None:
     """Track only ranking inputs. Triggers also see commits from the separate scheduled task."""
     c.execute("CREATE TABLE IF NOT EXISTS ranking_state(id INTEGER PRIMARY KEY CHECK(id=1), revision BLOB NOT NULL)")

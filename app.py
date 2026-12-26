@@ -403,21 +403,25 @@ def job_backfill(months: int) -> None:
 
 
 def job_seed(ids: list[str]) -> None:
-    cfg = load_config()
-    say("Downloading seed papers…")
+    cached = pipeline.cached_seeds(ids)
+    needed = [pid for pid in ids if pid not in cached]
+    papers = []
     refused = ""
-    try:
-        papers = fetch.by_ids(ids, on_wait=lambda s: say(f"arXiv asked to slow down: waiting {s} s…"))
-    except fetch.ArxivIncomplete as e:  # keep what arrived
-        papers, refused = e.partial, str(e)
-    pipeline.save_papers(papers)
-    say("Computing embeddings…")
-    pipeline.embed_missing(cfg["model"], embed_progress)
-    pipeline.add_seeds([p["id"] for p in papers])
+    if needed:
+        say("Downloading seed papers…")
+        try:
+            papers = fetch.by_ids(needed, on_wait=lambda s: say(f"arXiv asked to slow down: waiting {s} s…"))
+        except fetch.ArxivIncomplete as e:  # keep what arrived
+            papers, refused = e.partial, str(e)
+    if papers:
+        pipeline.save_papers(papers)
+        say("Computing embeddings…")
+        pipeline.embed_missing(load_config()["model"], embed_progress)
+    got = cached | {p["id"] for p in papers}
+    added = pipeline.add_seeds([pid for pid in ids if pid in got])
     feedback.SEEDS.export()
-    got = {p["id"] for p in papers}
     missing = [i for i in ids if i not in got]
-    msg = f"Added {len(papers)} seeds. You can find (and edit) them in: {feedback.SEEDS.file}"
+    msg = f"Added {added} new seed{'s' if added != 1 else ''}. You can find (and edit) them in: {feedback.SEEDS.file}"
     if missing and refused:
         msg += f". arXiv refused to send the others for now, add them again later: {', '.join(missing)}"
     elif missing:

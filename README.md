@@ -44,6 +44,10 @@ Next time, open the app from the desktop icon (on Linux also from the applicatio
   have not voted on yet; they wait there until you do. **⏭ Move to Unvoted** sends a paper there without a vote
   ("not now"): it does not change the ranking, and the digest leaves it out.
 - **Liked**, **Discarded**, **Seeds**: what you voted and the papers you started from. **Archive**: everything stored.
+- You can add a seed by arXiv ID or link even when you already have the journal version. Article Radar
+  reuses its local vector when the ID is linked. For a new preprint, an unambiguous matching title can
+  also link the two versions unless their arXiv IDs conflict. The Seeds tab and CSV export use the stored
+  paper's ID, which can start with `doi:` or `oa:`. Adding the same seed again leaves one entry.
 - **Read later** saves a paper in a separate tab and keeps it in its original list. You can also use the
   bookmark icon in **Similar papers**. Select **Saved** or **Remove** to undo a save. Saving and removing
   leave votes, ranking and digest eligibility unchanged. Voting keeps the bookmark. In **Read later**,
