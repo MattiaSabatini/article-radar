@@ -185,7 +185,7 @@
         <option value="score" selected>Best match first</option><option value="score_asc">Worst match first</option>
       </select>
       <select id="jfilter" title="Show only one source"></select>
-      <input type="search" id="q" placeholder="Search title, abstract or authors…" hidden>
+      <input type="search" id="q" aria-label="Search title, abstract or authors" placeholder="Search title, abstract or authors…">
       <span class="meta" id="count"></span>
     </div>
     <div class="meta" id="info"></div>
@@ -929,8 +929,7 @@ function showView(name) {
   $("setup").hidden = settings || !window.setupShown;
   $("list").hidden = settings;
   if (settings) { ++loadSeq; $("more").style.display = "none"; }
-  ["sort", "jfilter", "count"].forEach((id) => { $(id).hidden = settings; });  // ...and these only make sense for a list
-  $("q").hidden = settings;                                    // the search works in every list
+  ["sort", "jfilter", "q", "count"].forEach((id) => { $(id).hidden = settings; });
   banner("", false);
   if (settings) { loadSchedule(); loadInfo(); loadPhone(); loadDesktop(); loadBackups(); } else load();
 }
