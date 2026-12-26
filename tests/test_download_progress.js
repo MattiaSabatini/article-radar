@@ -109,6 +109,21 @@ async function test() {
   assert(messages.at(-1).error);
   assert.equal(info, 2);
   assert.equal(timers.size, 0);
+
+  // An offline rebuild can make new scores available even when both sources failed.
+  const recovered = {...done, error: "No source. Restored offline ranking for 4 saved papers.", recovered_papers: 4};
+  respond(recovered);
+  await page.startPolling();
+  assert.equal(info, 3);
+  assert.equal(reloads, 1);
+  assert(messages.at(-1).error && messages.at(-1).message.includes("Select the tab again"));
+  page.listInUse = false;
+  await page.startPolling();
+  assert.equal(reloads, 2);
+  assert.deepEqual(messages.at(-1), {message: recovered.error, error: true});
+  await page.startPolling(true);
+  await page.startPolling(false, true);
+  assert.equal(reloads, 2);
 }
 test().then(() => console.log("Download progress tests passed")).catch(error => {
   console.error(error);

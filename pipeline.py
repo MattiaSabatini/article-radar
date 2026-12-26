@@ -202,23 +202,34 @@ def search_titles(model_name: str, max_minutes=None, should_stop=lambda: False, 
         return out
 
 
-def embed_missing(model_name: str, progress=None, chunk: int = 64) -> int:
+def embed_missing(model_name: str, progress=None, chunk: int = 64, *, local_only: bool = False) -> int:
+    """Commit each batch separately so an interrupted recovery can resume."""
     with db() as c:
         rows = c.execute(
             "SELECT id, title, abstract FROM papers WHERE embedding IS NULL"
         ).fetchall()
+        if not rows:
+            return 0
+        existing = c.execute(
+            "SELECT length(embedding) FROM papers WHERE embedding IS NOT NULL LIMIT 1"
+        ).fetchone()
     total = len(rows)
+    saved = 0
     for start in range(0, total, chunk):
         part = rows[start : start + chunk]
-        vecs = embed.encode([f"{r['title']}. {r['abstract']}" for r in part], model_name)
+        texts = [f"{r['title'] or ''}. {r['abstract'] or ''}" for r in part]
+        vecs = embed.encode(texts, model_name, local_only=local_only)
+        if existing and vecs[0].nbytes != existing[0]:
+            raise ValueError("The ranking model does not match the stored vector size.")
         with db() as c:
-            c.executemany(
-                "UPDATE papers SET embedding=? WHERE id=?",
-                [(v.tobytes(), r["id"]) for v, r in zip(vecs, part)],
-            )
+            # A background search may have supplied an abstract while we encoded the title.
+            saved += c.executemany(
+                "UPDATE papers SET embedding=? WHERE id=? AND embedding IS NULL AND title IS ? AND abstract IS ?",
+                [(v.tobytes(), r["id"], r["title"], r["abstract"]) for v, r in zip(vecs, part)],
+            ).rowcount
         if progress:
             progress(min(start + chunk, total), total)
-    return total
+    return saved
 
 
 def set_votes(ids: list[str], label: int) -> None:

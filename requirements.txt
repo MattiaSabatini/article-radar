@@ -4,4 +4,5 @@ numpy
 scikit-learn
 torch>=2.1
 sentence-transformers
+huggingface-hub
 pystray

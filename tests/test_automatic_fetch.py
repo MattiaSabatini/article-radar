@@ -125,10 +125,14 @@ class AutomaticFetchTests(unittest.TestCase):
             with self.assertRaises(fetch.ArxivIncomplete) as interrupted:
                 fetch._gather(None)
         self.arxiv.side_effect = interrupted.exception
-        self.assertEqual(fetch_now.main(), 1)
+        with patch.object(app.pipeline, "embed_missing", return_value=1) as recover:
+            self.assertEqual(fetch_now.main(), 1)
+        self.assertTrue(recover.call_args.kwargs["local_only"])
         self.assertEqual(scheduler.last_run(), self.old)
         self.assertEqual(app.load_download_state(), self.before)
-        self.finish.assert_called_once()
+        self.finish.assert_not_called()  # do not request additional abstracts after the outage
+        self.digest.assert_not_called()
+        self.assertIn("offline ranking for 1 saved paper", self.log.read_text(encoding="utf-8"))
         with db.db() as c:
             self.assertEqual(c.execute("SELECT id FROM papers").fetchone()[0], "2601.01234")
 

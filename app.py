@@ -22,6 +22,7 @@ import config_file
 import csv_export
 import db
 import digest
+import embed
 import feedback
 import highlight
 import fetch
@@ -148,7 +149,7 @@ def start_job(fn, *, reservation=None) -> bool:
     else:
         lease = reservation.pop_all()
     with status_lock:
-        status.update(running=True, error=None, message="Starting…", progress=None, step="")
+        status.update(running=True, error=None, message="Starting…", progress=None, step="", recovered_papers=0)
 
     def runner():
         try:
@@ -417,13 +418,34 @@ def start_title_search(cfg: dict) -> bool:
     return True
 
 
+def _recover_embeddings(model: str) -> str:
+    """Keep title-only restores and interrupted downloads usable without contacting other services."""
+    say("Checking saved papers for missing scores…")
+    step("Embeddings")
+
+    def progress(done, total):
+        say(f"Preparing saved papers for offline ranking ({done}/{total})…")
+        step("Embeddings", done, total)
+
+    try:
+        count = pipeline.embed_missing(model, progress, local_only=True)
+    except embed.LocalModelUnavailable as exc:
+        return str(exc)
+    except Exception as exc:
+        return f"Offline ranking interrupted ({type(exc).__name__}). Retry Fetch new to resume."
+    if count:
+        status["recovered_papers"] = count
+        return f"Restored offline ranking for {count} saved paper{'s' if count != 1 else ''}."
+    return ""
+
+
 def _job_update(automatic: bool) -> None:
     cfg = load_config()
     today = date.today()
     state = load_download_state()
     plan = plan_update(state, today, automatic)
     deep = plan["deep"]
-    status.update(progress=0.0, step=f"Step 1 of {len(UPDATE_STEPS)}: Journals")  # Fetch new has a progress bar
+    status.update(progress=0.0, step=f"Step 1 of {len(UPDATE_STEPS)}: Journals", recovered_papers=0)
     if deep:
         say(f"Weekly deep pass: every journal {DEEP_JOURNAL_DAYS} days back, arXiv {DEEP_ARXIV_DAYS} (a few minutes)…")
     # journals first: OpenAlex is reliable, while arXiv sometimes refuses requests for minutes (HTTP 429/503);
@@ -450,13 +472,10 @@ def _job_update(automatic: bool) -> None:
     n_arxiv = pipeline.save_papers(papers)
     step("arXiv", 1, 1)
     if not arxiv_ok and not journals_checked:
-        message = "No source completed its check. " + ", ".join(problems + failed)
-        if papers:
-            try:
-                finish_papers(cfg)  # Keep usable results from earlier pages of an interrupted request.
-            except Exception as e:
-                raise NoSourcesAvailable(f"{message}. Could not process saved papers ({type(e).__name__}).") from e
-        raise NoSourcesAvailable(message)
+        # A local recovery is not a successful source check. Keep the retry dates and digest due.
+        recovery = _recover_embeddings(cfg["model"])
+        details = ", ".join(problems + failed)
+        raise NoSourcesAvailable(" ".join(filter(None, ["No source completed its check.", recovery, details])))
     found = finish_papers(cfg)
     if arxiv_ok:
         state["arxiv_ok"] = today.isoformat()

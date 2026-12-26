@@ -211,6 +211,11 @@ profile counts towards the three most recent backups. If you have lost the datab
 show their saved titles. Fetch new and Backfill can recover details from the sources where available.
 Abstracts, embeddings, credentials and application settings are excluded.
 
+If **Fetch new** cannot reach any source, Article Radar uses the model already on this computer
+to prepare missing scores from saved titles and any available abstracts. Title-only scores may
+change when the full details arrive. If the model is missing, run **Fetch new** once online.
+Offline recovery keeps completed batches, leaves the download due for retry and skips the digest.
+
 New backups use BZIP2 compression inside the ZIP when Python supports it. Restore the ZIP directly in
 Article Radar. Some desktop archive tools cannot unpack this compression method. Earlier ZIPs still work.
 

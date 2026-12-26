@@ -26,7 +26,7 @@ class SeedAliasTests(unittest.TestCase):
         self.stub(app, "status", {})
         self.download = self.stub(fetch, "by_ids")
         self.encode = self.stub(pipeline.embed, "encode")
-        self.encode.side_effect = lambda texts, model: np.tile([[1., 0.]], (len(texts), 1)).astype(np.float32)
+        self.encode.side_effect = lambda texts, model, **kwargs: np.tile([[1., 0.]], (len(texts), 1)).astype(np.float32)
         self.preprint = dict(id=self.aid, title="Example article about a quantum system", authors="A.",
                              abstract="Text", published="2026-10-12", categories="quant-ph",
                              url="https://arxiv.org/abs/" + self.aid)

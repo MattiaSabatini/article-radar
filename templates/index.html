@@ -1187,7 +1187,7 @@ async function load(append = false) {
 /* ---------- background jobs ---------- */
 function updateAfterFetch(s) {
   if (!listInUse || view === "settings") return load();
-  banner((s.message || "Download complete.") + " Select the tab again to see updates.", false);
+  banner((s.error || s.message || "Download complete.") + " Select the tab again to see updates.", !!s.error);
   loadInfo();
 }
 
@@ -1246,7 +1246,7 @@ async function startPolling(initial = false, backgroundOnly = false) {
     return;
   }
   banner(s.error || s.message, !!s.error);
-  if (!s.error && !initial) updateAfterFetch(s);
+  if (!initial && (!s.error || (s.recovered_papers && !backgroundOnly))) updateAfterFetch(s);
 }
 
 /* ---------- wiring ---------- */
