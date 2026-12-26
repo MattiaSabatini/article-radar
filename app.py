@@ -868,8 +868,11 @@ def papers():
     scores, mode = rank.score_all()
     src_sql, src_params = source_condition(journal)
     if query:
-        src_sql += " AND (p.title LIKE ? OR p.abstract LIKE ? OR p.authors LIKE ?)"
-        src_params = [*src_params, *[f"%{query}%"] * 3]
+        # Match the literal phrase highlighted on the card, including e.g. 95% and x_i.
+        literal = query.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        src_sql += (" AND (p.title LIKE ? ESCAPE '!' OR p.abstract LIKE ? ESCAPE '!'"
+                    " OR p.authors LIKE ? ESCAPE '!')")
+        src_params.extend([f"%{literal}%"] * 3)
     by_score = lambda out: arrange(out, sort, lambda p: p["score"])  # every order; stable: date order on ties
 
     with db.db() as c:

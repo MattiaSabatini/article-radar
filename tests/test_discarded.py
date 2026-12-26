@@ -73,6 +73,18 @@ class DiscardedTests(unittest.TestCase):
         self.assertEqual(self.ids(last), ["3", "1"])
         self.assertFalse(last["has_more"])
 
+    def test_search_matches_literal_phrases_in_all_three_fields(self):
+        with db.db() as c:
+            c.execute("UPDATE papers SET title='95% confidence' WHERE id='1'")
+            c.execute("UPDATE papers SET title='950 confidence' WHERE id='2'")
+            c.execute("UPDATE papers SET abstract='Measuring x_i' WHERE id='3'")
+            c.execute("UPDATE papers SET abstract='Measuring x0i' WHERE id='4'")
+            c.execute("UPDATE papers SET authors='Group!_A' WHERE id='5'")
+        self.assertEqual(self.ids(self.page(q=" 95% CONFIDENCE ")), ["1"])
+        self.assertEqual(self.ids(self.page(q="X_i")), ["3"])
+        self.assertEqual(self.ids(self.page(q="!_")), ["5"])
+        self.assertEqual(self.ids(self.page(q="group!_a", journal="Test Journal")), ["5"])
+
     def test_changed_vote_and_new_scores_do_not_repeat_or_skip_results(self):
         visible = self.ids(self.page())
         changed = visible.pop(0)

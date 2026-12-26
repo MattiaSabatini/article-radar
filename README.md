@@ -74,7 +74,10 @@ Next time, open the app from the desktop icon (on Linux also from the applicatio
   every three seconds. Checking progress never starts another download.
 - Each tab remembers its sort order until you reload or close the page. **Liked** and **Discarded**
   start with your most recent votes, **Read later** with your most recent saves, and the other lists
-  with **Best match first**. The search box looks in titles, abstracts and authors of the open tab.
+  with **Best match first**.
+- Search highlights the exact phrase in titles, abstracts and author names in the open tab.
+  Characters such as `%` and `_` are literal. When the abstract matches, its preview shows the
+  first match in context. **Show all** reveals the full abstract with all matches highlighted.
 - In every abstract the **key sentence**, the one that says what the paper does ("We present…", "Here we
   report…"), is underlined, to skim faster.
 - **Low matches** defaults to 5 out of 100. Until you have a seed or liked paper ready for ranking,
