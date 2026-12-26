@@ -163,6 +163,22 @@ class LocalBackupTests(unittest.TestCase):
         backup.restore(result["recovery"])
         self.assertEqual(self.profile(), previous)
 
+    def test_recovery_survives_clock_rollback_and_filename_collisions(self):
+        future = datetime.now(timezone.utc) + timedelta(days=60)
+        first = backup.weekly(future)
+        second = backup._write(self.profile(), future)
+        third = backup.weekly(future + timedelta(days=10))
+        self.assertNotEqual(first, second)
+        with db.db() as c:
+            c.execute("UPDATE votes SET label=-1")
+        previous = self.profile()
+        result = backup.restore(first.name)
+        copies = backup.available()
+        self.assertEqual(len(copies), 3)
+        self.assertGreater(backup.timestamp(copies[0]), backup.timestamp(third))
+        self.assertEqual(copies[0].name, result["recovery"])
+        self.assertEqual(backup._read(copies[0]), previous)
+
     def test_restore_over_existing_keeps_cached_papers_and_recovery_point(self):
         original = self.profile()
         path = backup.weekly(self.start)

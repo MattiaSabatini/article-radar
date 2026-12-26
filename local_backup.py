@@ -114,6 +114,9 @@ def _write(data: dict, now: datetime) -> Path:
     folder = directory()
     folder.mkdir(exist_ok=True)
     target = folder / now.strftime(STAMP)
+    while target.exists() or target.is_symlink():
+        now += timedelta(microseconds=1)
+        target = folder / now.strftime(STAMP)
     with tempfile.NamedTemporaryFile(dir=folder, delete=False, suffix=".tmp") as f:
         tmp = Path(f.name)
     try:
@@ -214,7 +217,8 @@ def restore(name: str) -> dict:
     """Restore a verified local snapshot, retaining a recovery point for the current profile."""
     with feedback.profile_lock, db.db() as c:
         c.execute("BEGIN IMMEDIATE")
-        path = next((p for p in available() if p.name == name), None)
+        files = available()
+        path = next((p for p in files if p.name == name), None)
         if not path:
             raise ValueError("Select an existing local backup.")
         data = _read(path)
@@ -225,7 +229,9 @@ def restore(name: str) -> dict:
         changed_files = any(before[k] is not None and before[k] != data[k]
                             for k in ("journals", "last_sent"))
         if before != data and (any(before[k] for k in HISTORY) or changed_files):
-            recovery = _write(before, datetime.now(timezone.utc))
+            # Keep the recovery copy first even if the PC clock went backwards.
+            newest = timestamp(files[0]) + timedelta(microseconds=1)
+            recovery = _write(before, max(datetime.now(timezone.utc), newest))
         changes = {
             "journals.csv": data["journals"].encode("utf-8-sig") if data["journals"] is not None else None,
             "digest_state.json": json.dumps({"last_sent": data["last_sent"]}).encode() if data["last_sent"] else None,
