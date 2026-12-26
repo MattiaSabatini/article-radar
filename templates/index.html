@@ -185,6 +185,9 @@
     .relatedActions button.act { width: 42px; height: 42px; }
     #similar .heading, .related { padding: 10px 12px; }
   }
+  #settingsReview { overflow-wrap: anywhere; }
+  #settingsReview p { padding: .8em; border: 1px solid currentColor; border-radius: .5em; }
+  #settingsReview button { margin: .25em; }
 </style>
 <link rel="stylesheet" href="/static/source-merge.css">
 </head>
@@ -265,6 +268,7 @@
   </section>
 
   <section class="panel" id="settingsPanel" hidden>
+    <div id="settingsReview" role="status" hidden></div>
     <div class="panelhead">
       <b>Settings, journals and seeds</b>
       <div class="btns">
@@ -539,6 +543,7 @@
 </dialog>
 <script src="/static/source-merge.js"></script>
 <script src="/static/schedule.js"></script>
+<script src="/static/settings-sync.js"></script>
 <script>
 let view = "new";
 // Each tab starts with best match first, except Read later, which starts with recent saves.
@@ -643,8 +648,21 @@ function summaryText(i) {
 let infoSeq = 0;
 const schedule = scheduleEditor($("autoTime"), [$("saveCfg"), $("taskInstall"), $("taskRemove")],
                                 $("taskResult"), $("saveNotice"),
-                                () => JSON.stringify([settingsDraft(), cfg.journals]));
+                                () => JSON.stringify([settingsDraft(), cfg.journals]), () => loadInfo(true));
+const preferences = settingsEditor({
+  new_days: [$("newDays"), "Days in New"], hide_below_score: [$("hideBelow"), "Low matches"],
+  auto_fetch_time: [$("autoTime"), "Daily time"], fetch_on_start: [$("fetchOnStart"), "Fetch on start"],
+  categories: [$("cats"), "arXiv categories"], openalex_api_key: [$("okey"), "OpenAlex API key"],
+  digest_enabled: [$("digEnabled"), "Digest"], digest_every_days: [$("digEvery"), "Digest interval"],
+  digest_top_n: [$("digTop"), "Digest size"], digest_min_score: [$("digMin"), "Digest threshold"],
+  email_enabled: [$("emailOn"), "Email delivery"], telegram_enabled: [$("telegramOn"), "Telegram delivery"],
+  email_to: [$("emailTo"), "Recipient"], smtp_host: [$("smtpHost"), "SMTP host"],
+  smtp_port: [$("smtpPort"), "SMTP port"], smtp_security: [$("smtpSec"), "SMTP security"],
+  smtp_user: [$("smtpUser"), "SMTP user"], smtp_password: [$("smtpPass"), "SMTP password"],
+  telegram_token: [$("tgToken"), "Telegram token"], telegram_chat_id: [$("tgChat"), "Telegram chat"]
+}, "auto_fetch_time", schedule, $("settingsReview"));
 async function loadInfo(reloadJournals = false) {
+  const revision = preferences.revision;
   const mine = ++infoSeq, baseline = savedJournals;
   let i;
   try {
@@ -679,20 +697,9 @@ async function loadInfo(reloadJournals = false) {
     // Keep edits and saves made while the latest list was in flight.
     setJournalList(i.journals);
   }
-  if (!window.autoShown) {  // only once: later it may hold edits you have not saved yet
+  if (!window.autoShown || (reloadJournals && revision === preferences.revision && !$("saveCfg").disabled)) {
+    preferences.refresh(i.config, !window.autoShown);
     window.autoShown = true;
-    const c = i.config;
-    $("cats").value = c.categories.join(", ");
-    $("hideBelow").value = c.hide_below_score;
-    $("newDays").value = c.new_days;
-    $("okey").value = c.openalex_api_key || "";
-    schedule.load(c.auto_fetch_time); $("fetchOnStart").checked = !!c.fetch_on_start;
-    $("emailOn").checked = c.email_enabled !== false; $("telegramOn").checked = c.telegram_enabled !== false;
-    $("digEnabled").checked = c.digest_enabled; $("digEvery").value = c.digest_every_days; $("digTop").value = c.digest_top_n; $("digMin").value = c.digest_min_score;
-    $("emailTo").value = c.email_to;
-    $("smtpHost").value = c.smtp_host; $("smtpPort").value = c.smtp_port; $("smtpSec").value = c.smtp_security;
-    $("smtpUser").value = c.smtp_user; $("smtpPass").value = c.smtp_password;
-    $("tgToken").value = c.telegram_token; $("tgChat").value = c.telegram_chat_id;
   }
 
   const f = $("jfilter"), keep = f.value;
@@ -1372,6 +1379,7 @@ async function requestDownload(url, data) {
     const result = data.settings?.journals ? await saveSources(url, data, "journals") : await api(url, data);
     if (result.started) return result;
     notice.textContent = result.error || "The download did not start. Please try again.";
+    if (result.settings_conflicts) setTimeout(() => loadInfo(true), 0);
   } catch {
     notice.textContent = "Could not confirm the download. Check its status before trying again.";
   }
@@ -1404,28 +1412,19 @@ async function saveSettings(url, data) {
   }
   if (!result.error) return result;
   showSaveNotice(result.error, true);
+  if (result.settings_conflicts) setTimeout(() => loadInfo(true), 0);
   return null;
 }
 
-function settingsDraft() {
-  return {
-    categories: $("cats").value.split(","),
-    openalex_api_key: $("okey").value, hide_below_score: $("hideBelow").value, new_days: $("newDays").value,
-    fetch_on_start: $("fetchOnStart").checked,
-    digest_enabled: $("digEnabled").checked, digest_every_days: $("digEvery").value, digest_top_n: $("digTop").value, digest_min_score: $("digMin").value,
-    email_enabled: $("emailOn").checked, telegram_enabled: $("telegramOn").checked,
-    email_to: $("emailTo").value,
-    smtp_host: $("smtpHost").value, smtp_port: $("smtpPort").value, smtp_security: $("smtpSec").value,
-    smtp_user: $("smtpUser").value, smtp_password: $("smtpPass").value,
-    telegram_token: $("tgToken").value, telegram_chat_id: $("tgChat").value};
-}
+function settingsDraft() { return preferences.draft(); }
 
 async function save(quiet, backfillMonths = null) {
   if (!cfg) { showSaveNotice("Wait for settings to load before saving.", true); return false; }
-  if ($("saveCfg").disabled) return false;
+  if ($("saveCfg").disabled || !preferences.ready()) return false;
   if (!quiet && schedule.dirty() && !schedule.valid()) return false;
   $("saveCfg").disabled = true;
-  const settings = settingsDraft(), sent = JSON.stringify(settings);
+  const values = settingsDraft(), sent = JSON.stringify(values);
+  const settings = preferences.changes(values);
   const sentTime = $("autoTime").value;
   const sentJournals = JSON.stringify(cfg.journals);
   // An unchanged list may be older than edits from another tab or device.
@@ -1449,7 +1448,9 @@ async function save(quiet, backfillMonths = null) {
     cfg = backfill ? result.settings : result;
     setJournalList(cfg.journals);
   }
-  if (journalsChanged || sentTime !== $("autoTime").value || sent !== JSON.stringify(settingsDraft())) {
+  const edited = journalsChanged || sentTime !== $("autoTime").value || sent !== JSON.stringify(settingsDraft());
+  preferences.accepted(values, settings, backfill ? result.settings : result);
+  if (edited) {
     const prefix = backfill ? "Backfill started. " : "";
     showSaveNotice(prefix + "You made changes while saving. Press Save settings again to include them.", true);
     return false;

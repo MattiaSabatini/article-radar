@@ -229,6 +229,12 @@ Article Radar. Some desktop archive tools cannot unpack this compression method.
 Running `backup_data.bat` on Windows or `python csv_export.py` on Linux exports fresh CSVs to
 `databackup/` on request. For recovery, use the weekly ZIP, which includes dates and digest history.
 
+**Settings on multiple devices.** Reopen **Settings** to refresh the schedule and any fields you
+have left untouched. Saving sends only edited fields. If someone changed the same field on
+another device, select **Use saved value** or **Keep my edit**, then save again. The review
+hides passwords, tokens and API keys. The server checks the field again before writing.
+The schedule is applied separately, so canceling a Windows prompt keeps your other saved edits.
+
 **Saving settings.** If you edit a setting while a save is in progress, the form keeps your
 latest edits and shows a reminder beside **Save settings**. Press it again to save those edits.
 A **Backfill** already started uses the settings submitted when you clicked it.

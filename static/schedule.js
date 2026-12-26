@@ -1,10 +1,12 @@
 // The scheduler accepts a validated time or interval separately from ordinary settings.
 // Keep the draft and the previous value until the operating system confirms the change.
-function scheduleEditor(input, buttons, status, notice, otherSettings) {
-  let saved = null, pending = false;
-  function load(value) {
+function scheduleEditor(input, buttons, status, notice, otherSettings, refresh) {
+  let saved = null, pending = false, revision = 0;
+  function load(value, keepDraft = false) {
+    if (saved !== null && saved !== String(value)) status.textContent = "";
+    revision++;
     saved = String(value);
-    input.value = saved;
+    if (!keepDraft) input.value = saved;
   }
   function dirty() { return saved !== null && String(input.value) !== saved; }
   input.oninput = () => { status.textContent = ""; };
@@ -26,6 +28,7 @@ function scheduleEditor(input, buttons, status, notice, otherSettings) {
       const result = await api("/api/schedule/task", {action, value, previous: saved});
       if (result.error) {
         show(result.error, true);
+        if (result.schedule_changed) setTimeout(refresh, 0);
         return false;
       }
       if (action !== "remove") load(result.value);
@@ -39,5 +42,6 @@ function scheduleEditor(input, buttons, status, notice, otherSettings) {
       for (const control of [input, ...buttons]) control.disabled = false;
     }
   }
-  return {load, dirty, apply, valid: () => input.reportValidity()};
+  return {load, dirty, apply, valid: () => input.reportValidity(),
+          get previous() { return saved; }, get revision() { return revision; }};
 }

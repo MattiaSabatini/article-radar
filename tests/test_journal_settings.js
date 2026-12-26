@@ -8,6 +8,7 @@ const section = (start, end) => html.slice(html.indexOf(start), html.indexOf(end
 const script = [
   fs.readFileSync(path.join(__dirname, "../static/source-merge.js"), "utf8"),
   fs.readFileSync(path.join(__dirname, "../static/schedule.js"), "utf8"),
+  fs.readFileSync(path.join(__dirname, "../static/settings-sync.js"), "utf8"),
   section('let view = "new";', "/* ---------- paper cards"),
   section("function showView(name)", "async function loadBackups()"),
   section("async function requestDownload(", '$("tgDetect").onclick'),
@@ -26,8 +27,11 @@ function element() {
 
 async function openPage() {
   const elements = new Map();
+  const config = {categories: [], auto_fetch_time: "13:00", new_days: 1, hide_below_score: 5,
+                  email_enabled: true, telegram_enabled: true, digest_enabled: false, fetch_on_start: false};
   function getElementById(id) {
     if (!elements.has(id)) elements.set(id, element());
+    if (["fetchOnStart", "digEnabled", "emailOn", "telegramOn"].includes(id)) elements.get(id).type = "checkbox";
     return elements.get(id);
   }
   const page = vm.createContext({
@@ -39,10 +43,11 @@ async function openPage() {
         const journals = copy(rows);
         if (page.offline) throw new Error("offline");
         if (page.pause) await page.pause;
-        return {json: () => ({config: {categories: [], auto_fetch_time: "13:00"}, journals, journal_names: []})};
+        return {json: () => ({config: copy(config), journals, journal_names: []})};
       }
       if (url === "/api/schedule/task") {
         page.scheduleRequest = JSON.parse(options.body);
+        if (!page.cancel) config.auto_fetch_time = page.scheduleRequest.value;
         if (page.editDuringApproval) page.field("newDays").value = "17";
         return {json: () => page.cancel ? {error: "Approval canceled"} :
           {value: page.scheduleRequest.value, message: "Schedule updated"}};
@@ -58,7 +63,8 @@ async function openPage() {
         return {json: () => ({error: "Conflict", source_merge: plan})};
       }
       if ("journals" in page.sent) rows = copy(page.sent.journals);
-      const settings = {journals: copy(rows)};
+      for (const key of Object.keys(page.sent.settings_base || {})) config[key] = page.sent[key];
+      const settings = {...copy(config), journals: copy(rows)};
       return {json: () => backfill ? {started: true, settings} : settings};
     },
   });
@@ -136,7 +142,8 @@ async function testDraftChanges() {
     assert(!field("saveCfg").disabled);
     assert(await page.save(false));
     assert.equal(notice.textContent, id === "autoTime" ? "Schedule updated" : "Settings saved.");
-    assert.deepEqual(page.sent, copy(page.settingsDraft()));
+    assert(!("smtp_password" in page.sent) || id === "smtpPass");
+    assert(!("telegram_token" in page.sent) || id === "tgToken");
   }
 
   // Changing a value back and typing in a search box do not create unsaved settings.
@@ -160,7 +167,7 @@ async function testDraftChanges() {
   assert.equal(await backfill, false);
   page.banner("Download in progress", false);
   assert.match(notice.textContent, /Backfill started.*Press Save settings again/);
-  assert.equal(page.sent.new_days, "6");
+  assert(!("new_days" in page.sent));  // Only edits go over the wire.
   assert(await page.save(false));
   assert.equal(page.sent.new_days, "8");
 }
