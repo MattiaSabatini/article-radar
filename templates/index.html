@@ -418,7 +418,8 @@
 let view = "new";
 let polling = null;
 let cfg = null;           // config as loaded from the server (journals list is edited in place)
-let offset = 0;           // paging in New and in the archive
+const pagedViews = new Set(["new", "unvoted", "archive", "disliked"]);
+let offset = 0;
 let total = 0;
 
 const $ = (id) => document.getElementById(id);
@@ -569,6 +570,7 @@ function fillAbstract(box, p, open) {
 
 function card(p) {
   const c = el("div", "card");
+  if (view === "disliked") c.dataset.id = p.id;
 
   const score = el("div", "score", String(Math.round(p.score)));
   score.appendChild(el("small", "", "match"));
@@ -600,10 +602,16 @@ function card(p) {
   const up = el("button", "up", "👍 Interesting");
   const down = el("button", "down", "👎 Not interested");
   const leave = () => {  // the card leaves this tab
+    if (!c.isConnected || c.classList.contains("gone")) return;
     c.classList.add("gone");
     total = Math.max(0, total - 1); offset = Math.max(0, offset - 1);
     $("count").textContent = papersLabel(total);
-    setTimeout(() => { c.remove(); checkEmpty(); }, 250);
+    setTimeout(() => {
+      if (!c.isConnected) return;
+      c.remove();
+      if (view === "disliked" && total && !$("list").children.length) load();
+      else checkEmpty();
+    }, 250);
   };
   const send = async (label, keepCard) => {
     await api("/api/vote", {id: p.id, label});
@@ -664,17 +672,32 @@ let loadSeq = 0;  // numbers the loads, so that only the most recent one draws t
 async function load(append) {
   if (view === "settings") { loadInfo(); return; }  // Settings is a page of its own, not a list
   const mine = ++loadSeq;
-  const list = $("list");
-  if (!append) { list.innerHTML = ""; offset = 0; }
-  // the order and the source filter in the header apply to every tab; the search only to the archive
+  const list = $("list"), more = $("more");
+  if (!append) { list.innerHTML = ""; offset = 0; more.style.display = "none"; }
+  const start = offset;
   let url = `/api/papers?view=${view}&sort=${$("sort").value}&journal=${encodeURIComponent($("jfilter").value)}`;
   url += `&q=${encodeURIComponent($("q").value)}`;  // the search works in every list
-  if (["archive", "new", "unvoted"].includes(view)) url += `&offset=${offset}`;
-  const r = await api(url);
+  if (pagedViews.has(view)) url += `&offset=${offset}`;
+  // A changed vote can move papers across page boundaries. Keep the cards already on screen.
+  const body = append && view === "disliked"
+    ? {shown: Array.from(list.querySelectorAll(".card:not(.gone)"), c => c.dataset.id)}
+    : undefined;
+  more.disabled = true;
+  let r;
+  try {
+    r = await api(url, body);
+    if (r.error) throw new Error(r.error);
+  } catch {
+    if (mine === loadSeq) banner("Could not load papers. Please try again.", true);
+    return;
+  } finally {
+    if (mine === loadSeq) more.disabled = false;
+  }
   if (mine !== loadSeq) return;  // a newer load started while this one waited: it will draw instead
+  if (body && start !== offset) return load(true);  // a vote completed during the request
   r.papers.forEach((p) => list.appendChild(card(p)));
   total = r.total; offset += r.papers.length;
-  $("more").style.display = (["archive", "new", "unvoted"].includes(view) && offset < total) ? "block" : "none";
+  more.style.display = pagedViews.has(view) && (r.has_more ?? (offset < total)) ? "block" : "none";
   $("count").textContent = papersLabel(r.total);  // papers in the current tab, with the source filter
   checkEmpty();
   loadInfo();
@@ -732,7 +755,7 @@ function showView(name) {
   $("welcome").hidden = settings || !window.firstUse || window.setupShown;
   $("setup").hidden = settings || !window.setupShown;
   $("list").hidden = settings;
-  if (settings) $("more").style.display = "none";
+  if (settings) { ++loadSeq; $("more").style.display = "none"; }
   ["sort", "jfilter", "count"].forEach((id) => { $(id).hidden = settings; });  // ...and these only make sense for a list
   $("q").hidden = settings;                                    // the search works in every list
   banner("", false);
@@ -778,7 +801,12 @@ $("restoreBackup").onclick = async () => {
 };
 document.querySelectorAll(".tab").forEach((b) => { b.onclick = () => showView(b.dataset.view); });
 $("more").onclick = () => load(true);
-$("q").oninput = () => { clearTimeout(window.searchTimer); window.searchTimer = setTimeout(() => load(), 300); };
+$("q").oninput = () => {
+  clearTimeout(window.searchTimer);
+  ++loadSeq;
+  $("more").style.display = "none";
+  window.searchTimer = setTimeout(() => load(), 300);
+};
 $("q").onkeydown = (e) => { if (e.key === "Enter") { clearTimeout(window.searchTimer); load(); } };
 $("jfilter").onchange = () => load();
 $("sort").onchange = () => load();

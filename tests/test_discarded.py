@@ -1,0 +1,98 @@
+"""Discarded should load only one page of details, even for searches and re-ranked results."""
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import app
+import db
+import feedback
+import rank
+
+
+class DiscardedTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.scores = {str(i): float(i) / 5 for i in range(405)}
+        for stub in (
+            patch.object(db, "DB_PATH", Path(tmp.name) / "papers.db"),
+            patch.object(app, "load_config", return_value=dict(app.DEFAULT_CONFIG)),
+            patch.object(feedback, "sync_all", return_value={}),
+            patch.object(feedback.FEEDBACK, "export_soon"),
+            patch.object(rank, "score_all", return_value=(self.scores, "classifier")),
+        ):
+            stub.start()
+            self.addCleanup(stub.stop)
+        db.init()
+        with db.db() as c:
+            c.executemany(
+                "INSERT INTO papers(id,title,abstract,authors,journal,published) VALUES(?,?,?,?,?,?)",
+                [(str(i), f"Paper {i}", "Rare term" if i == 401 else "Text",
+                  "Author Z" if i == 403 else "Author A", "Test Journal" if i % 2 else None,
+                  "2026-01-01") for i in range(406)])
+            # Identical vote times exercise the tie-break across pages.
+            c.executemany("INSERT INTO votes(paper_id,label,ts) VALUES(?,?,'2026-01-01')",
+                          [(str(i), -1 if i < 405 else 1) for i in range(406)])
+        self.client = app.app.test_client()
+
+    def page(self, *, shown=None, **args):
+        params = dict(view="disliked", **args)
+        if shown is None:
+            res = self.client.get("/api/papers", query_string=params)
+        else:
+            res = self.client.post("/api/papers", query_string=params, json={"shown": shown})
+        self.assertEqual(res.status_code, 200)
+        return res.get_json()
+
+    @staticmethod
+    def ids(page):
+        return [p["id"] for p in page["papers"]]
+
+    def test_all_orders_and_boundaries(self):
+        for sort in ("date", "date_asc", "score", "score_asc"):
+            with self.subTest(sort=sort), patch.object(app, "pack", wraps=app.pack) as pack:
+                pages = [self.page(sort=sort, offset=i) for i in (0, 200, 400, 600)]
+                self.assertEqual([len(call.args[0]) for call in pack.call_args_list], [200, 200, 5, 0])
+                self.assertEqual([p["has_more"] for p in pages], [True, True, False, False])
+                self.assertTrue(all(p["total"] == 405 for p in pages))
+                expected = list(map(str, range(405)))
+                if sort in ("date_asc", "score"):
+                    expected.reverse()
+                self.assertEqual([pid for p in pages for pid in self.ids(p)], expected)
+        for invalid in ("-10", "bad"):
+            self.assertEqual(self.ids(self.page(offset=invalid)), self.ids(self.page()))
+
+    def test_global_search_and_source_filters(self):
+        self.assertEqual(self.ids(self.page(q="Rare term", sort="date")), ["401"])
+        self.assertEqual(self.ids(self.page(q="Author Z", journal="Test Journal")), ["403"])
+        self.assertEqual(self.ids(self.page(q="Paper 404", journal="__arxiv__")), ["404"])
+        self.assertEqual(self.page(q="Rare term", journal="__arxiv__")["total"], 0)
+        first = self.page(journal="Test Journal")
+        self.assertEqual(first["total"], 202)
+        last = self.page(journal="Test Journal", shown=self.ids(first))
+        self.assertEqual(self.ids(last), ["3", "1"])
+        self.assertFalse(last["has_more"])
+
+    def test_changed_vote_and_new_scores_do_not_repeat_or_skip_results(self):
+        visible = self.ids(self.page())
+        changed = visible.pop(0)
+        result = self.client.post("/api/vote", json={"id": changed, "label": 1})
+        self.assertEqual(result.status_code, 200)
+        for pid in self.scores:
+            self.scores[pid] = 100 - self.scores[pid]
+        second = self.page(offset=len(visible), shown=visible)
+        self.assertEqual(second["total"], 404)
+        self.assertEqual(self.ids(second), list(map(str, range(200))))
+        visible.extend(self.ids(second))
+        third = self.page(shown=visible)
+        self.assertFalse(third["has_more"])
+        visible.extend(self.ids(third))
+        self.assertEqual(sorted(map(int, visible)), list(range(404)))
+
+    def test_other_tabs_keep_their_original_fields(self):
+        liked = self.client.get("/api/papers?view=liked").get_json()
+        self.assertEqual(self.ids(liked), ["405"])
+        archive = self.client.get("/api/papers?view=archive&q=Paper%20405").get_json()
+        self.assertEqual(archive["papers"][0]["vote"], 1)
+        self.assertFalse(archive["papers"][0]["seed"])

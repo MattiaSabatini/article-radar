@@ -661,7 +661,19 @@ def arrange(items: list, sort: str, score_of) -> list:
     return items
 
 
-@app.route("/api/papers")
+def page_rows(c, page, *, with_votes=False):
+    """Fetch full records only for the selected IDs, in the requested order."""
+    if not page:
+        return []
+    marks = ",".join("?" * len(page))
+    fields = COLS + (", v.label AS vote, (s.paper_id IS NOT NULL) AS seed" if with_votes else "")
+    joins = JOINS if with_votes else ""
+    rows = c.execute(f"SELECT {fields} FROM papers p {joins} WHERE p.id IN ({marks})", page)
+    by_id = {r["id"]: r for r in rows}
+    return [by_id[pid] for pid in page]
+
+
+@app.route("/api/papers", methods=["GET", "POST"])
 def papers():
     """The list of one tab. `sort` and `journal` (the source filter) apply to every tab.
 
@@ -669,9 +681,18 @@ def papers():
     (worst match first). "date" is each tab's own newest-first order: New by publication date, Liked and Discarded by
     when you voted, Seeds by when they were added. New and Unvoted together are every paper you have not voted
     on yet, whatever its date or how it got here: New the ones that reached the radar in the last `new_days`
-    days, Unvoted all the older ones. Both are paged like the Archive (`offset`), so no paper is cut off the end.
+    days, Unvoted all the older ones. New, Unvoted, Archive and Discarded support `offset`.
+    When appending to Discarded the browser can POST the IDs already shown instead of relying on a fixed order.
     """
     view = request.args.get("view", "new")
+    offset = max(0, request.args.get("offset", 0, type=int))
+    shown = None
+    if request.method == "POST":
+        data = request.get_json()
+        ids = data.get("shown") if isinstance(data, dict) else None
+        if view != "disliked" or not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+            return jsonify(error="Expected a list of shown IDs for Discarded."), 400
+        shown = set(ids)
     sort = request.args.get("sort", "score")  # the page opens on Best match first too
     journal = request.args.get("journal", "")
     cfg = load_config()
@@ -702,17 +723,27 @@ def papers():
             out = pack([r for r in rows if is_new(r) == (view == "new")], scores)
             out.sort(key=lambda p: (p["published"], p["score"]), reverse=True)  # newest first
             by_score(out)
-            try:
-                start = max(0, int(request.args.get("offset", 0)))
-            except ValueError:
-                start = 0
-            return jsonify(papers=out[start : start + PAGE_SIZE], total=len(out))
+            return jsonify(papers=out[offset : offset + PAGE_SIZE], total=len(out))
 
-        if view in ("liked", "disliked"):  # date order = most recently voted first
+        if view == "disliked":
+            # Votes can share a timestamp. Preserve their original insertion order on ties.
+            c.execute("BEGIN")
+            ids = [r[0] for r in c.execute(
+                "SELECT p.id FROM votes v JOIN papers p ON p.id=v.paper_id WHERE v.label=-1"
+                + src_sql + " ORDER BY v.ts DESC, v.rowid ASC", src_params)]
+            total = len(ids)
+            if shown is not None:
+                # Changing a vote may reorder every score, including papers on earlier pages.
+                ids = [pid for pid in ids if pid not in shown]
+                offset = 0
+            arrange(ids, sort, lambda pid: round(scores.get(pid, 0.0), 1))
+            rows = page_rows(c, ids[offset : offset + PAGE_SIZE])
+            return jsonify(papers=pack(rows, scores), total=total, has_more=offset + PAGE_SIZE < len(ids))
+
+        if view == "liked":  # date order = most recently voted first
             rows = c.execute(
-                f"SELECT {COLS} FROM papers p JOIN votes v ON v.paper_id=p.id LEFT JOIN seeds s ON s.paper_id=p.id "
-                "WHERE v.label=?" + src_sql + " ORDER BY v.ts DESC",
-                [1 if view == "liked" else -1, *src_params],
+                f"SELECT {COLS} FROM papers p JOIN votes v ON v.paper_id=p.id "
+                "WHERE v.label=1" + src_sql + " ORDER BY v.ts DESC", src_params,
             ).fetchall()
             out = pack(rows, scores)
             by_score(out)
@@ -730,7 +761,6 @@ def papers():
 
         # archive: everything stored, with search, journal filter, sorting and paging
         q = request.args.get("q", "").strip()
-        offset = max(0, int(request.args.get("offset", 0)))
         conds, params = [], []
         if q:
             conds.append("(p.title LIKE ? OR p.abstract LIKE ? OR p.authors LIKE ?)")
@@ -741,19 +771,10 @@ def papers():
             conds.append("p.journal = ?")
             params.append(journal)
         where = ("WHERE " + " AND ".join(conds)) if conds else ""
+        c.execute("BEGIN")
         ids = [r[0] for r in c.execute(f"SELECT p.id FROM papers p {where} ORDER BY p.published DESC", params)]
         arrange(ids, sort, lambda i: scores.get(i, 0.0))
-        page = ids[offset : offset + PAGE_SIZE]
-        rows = []
-        if page:
-            marks = ",".join("?" * len(page))
-            by_id = {
-                r["id"]: r
-                for r in c.execute(
-                    f"SELECT {COLS}, v.label AS vote, (s.paper_id IS NOT NULL) AS seed "
-                    f"FROM papers p {JOINS} WHERE p.id IN ({marks})", page)
-            }
-            rows = [by_id[i] for i in page]
+        rows = page_rows(c, ids[offset : offset + PAGE_SIZE], with_votes=True)
     return jsonify(papers=pack(rows, scores), total=len(ids))
 
 

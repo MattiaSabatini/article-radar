@@ -44,6 +44,8 @@ Next time, open the app from the desktop icon (on Linux also from the applicatio
   have not voted on yet; they wait there until you do. **⏭ Move to Unvoted** sends a paper there without a vote
   ("not now"): it does not change the ranking, and the digest leaves it out.
 - **Liked**, **Discarded**, **Seeds**: what you voted and the papers you started from. **Archive**: everything stored.
+- **Discarded** loads 200 papers at a time. Press **Show more** to see the next 200. Search, filters and sorting
+  cover the entire list, and the count shows all matching papers. Changing a vote can reorder the remaining papers.
 - **Fetch new** downloads the latest papers at once; a progress bar shows how far it is.
 - The drop-down next to it changes the order (best match, newest, oldest, worst match); the search box looks in
   titles, abstracts and authors of the open tab.
