@@ -210,8 +210,10 @@ Article Radar never uploads them. A backup on the same drive cannot protect agai
 **Restore.** On this PC, open Settings → Local backups, choose the date and confirm. The restore replaces
 the saved preferences and history and keeps the existing paper cache. Older backups made before Read later
 leave your current bookmarks in place. Before replacing a changed journal list, the app saves a
-recovery copy even when you have no reading history. This copy counts toward the three most recent
-backups. If you have lost the database, put your ZIP in
+recovery copy even when you have no reading history. It stays among the three most recent backups
+even if the PC clock moves backwards. If cleanup fails after a successful restore, a warning
+identifies that separate issue. Select the tab again on other devices to refresh the ranking
+before loading more papers. If you have lost the database, put your ZIP in
 `data/backups/` under its original name. Restoring needs no internet connection. Missing papers initially
 show their saved titles. Fetch new and Backfill can recover details from the sources where available.
 Abstracts, embeddings, credentials and application settings are excluded.

@@ -10,6 +10,7 @@ from unittest.mock import patch
 import app
 import db
 import feedback
+import local_backup
 import rank
 
 
@@ -51,6 +52,20 @@ class PaginationTests(unittest.TestCase):
         result = self.client.post("/api/vote", json={"id": pid, "label": label}).get_json()
         self.assertTrue(result["ok"])
         return result
+
+    def test_only_a_successful_restore_expires_lists_open_on_other_devices(self):
+        self.vote("6", 1)
+        path = local_backup.weekly()
+        self.vote("6", -1)
+        first = self.page(view="archive")
+        failed = self.client.post("/api/backups", json={"name": "unknown", "confirm": True})
+        self.assertEqual(failed.status_code, 400)
+        self.page(first, view="archive")
+        restored = self.client.post("/api/backups", json={"name": path.name, "confirm": True})
+        self.assertEqual(restored.status_code, 200)
+        expired = self.page(first, view="archive", status=410)
+        self.assertIn("expired", expired["error"])
+        self.assertNotEqual(first["snapshot"], self.page(view="archive")["snapshot"])
 
     def test_new_skips_unavailable_papers_and_keeps_original_scores(self):
         with patch.object(app, "pack", wraps=app.pack) as pack:

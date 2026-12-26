@@ -1274,6 +1274,9 @@ def backups():
             if status["running"] or not download or not abstracts:
                 return jsonify(error="Wait for the current download to finish, then try again."), 409
             result = local_backup.restore(data.get("name"))
+            # Other tabs must fetch a ranking based on the restored profile.
+            with _snapshots_lock:
+                _snapshots.clear()
             status.pop("backup_error", None)
             return jsonify(result)
     except Exception as e:
