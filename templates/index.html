@@ -550,6 +550,14 @@ function banner(msg, err) {
 }
 
 /* ---------- settings: journals list ---------- */
+// Compare with the last list this page accepted, even after an edit was undone.
+let savedJournals = null;
+function setJournalList(rows) {
+  cfg.journals = rows;
+  savedJournals = JSON.stringify(rows);
+  renderJournals();
+}
+
 function renderJournals() {
   const box = $("jlist");
   box.innerHTML = "";
@@ -637,9 +645,9 @@ async function loadInfo() {
   $("info").title = "papers = all other stored papers, not counting the seeds";
   $("jfile").value = i.journals_file;
   if (!cfg) {  // only the first time: later the list may hold edits you have not saved yet
-    cfg = i.config; cfg.journals = i.journals; renderJournals();
+    cfg = i.config;
+    setJournalList(i.journals);
   }
-  window.latestJournals = i.journals;  // what journals.csv holds right now (for “Reload from file”)
   if (!window.autoShown) {  // only once: later it may hold edits you have not saved yet
     window.autoShown = true;
     const c = i.config;
@@ -1370,7 +1378,7 @@ async function save(quiet, backfillMonths = null) {
   $("saveCfg").disabled = true;
   const sentJournals = JSON.stringify(cfg.journals);
   const settings = {
-    categories: $("cats").value.split(","), journals: cfg.journals,
+    categories: $("cats").value.split(","),
     openalex_api_key: $("okey").value, hide_below_score: $("hideBelow").value, new_days: $("newDays").value,
     auto_fetch_time: $("autoTime").value, fetch_on_start: $("fetchOnStart").checked,
     digest_enabled: $("digEnabled").checked, digest_every_days: $("digEvery").value, digest_top_n: $("digTop").value, digest_min_score: $("digMin").value,
@@ -1379,6 +1387,8 @@ async function save(quiet, backfillMonths = null) {
     smtp_host: $("smtpHost").value, smtp_port: $("smtpPort").value, smtp_security: $("smtpSec").value,
     smtp_user: $("smtpUser").value, smtp_password: $("smtpPass").value,
     telegram_token: $("tgToken").value, telegram_chat_id: $("tgChat").value};
+  // An unchanged list may be older than edits from another tab or device.
+  if (sentJournals !== savedJournals) settings.journals = cfg.journals;
   const backfill = backfillMonths !== null;
   const result = backfill
     ? await requestDownload("/api/backfill", {months: backfillMonths, settings})
@@ -1387,11 +1397,13 @@ async function save(quiet, backfillMonths = null) {
   if (!result) return false;  // leave the form and unsaved journal changes intact
   if (backfill) startPolling();
   if (sentJournals !== JSON.stringify(cfg.journals)) {
+    // The submitted edits were saved, but the form now contains newer ones.
+    if ("journals" in settings) savedJournals = sentJournals;
     banner("The journal list changed while saving. Press Save settings again to include those edits.", true);
     return false;
   }
   cfg = backfill ? result.settings : result;
-  renderJournals();
+  setJournalList(cfg.journals);
   if (!quiet) { banner("Settings saved", false); load(); }
   return true;
 }
@@ -1442,7 +1454,8 @@ $("jreload").onclick = async () => {
   const i = await api("/api/info");
   if (i.error) { banner(i.error, true); return; }
   if (!cfg) cfg = i.config;
-  cfg.journals = i.journals; renderJournals(); banner("Journal list reloaded from the file", false);
+  setJournalList(i.journals);
+  banner("Journal list reloaded from the file", false);
 };
 $("jq").onkeydown = (e) => { if (e.key === "Enter") searchJournal(); };
 

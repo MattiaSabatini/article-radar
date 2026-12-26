@@ -50,6 +50,25 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/config", json={"journals": []}).status_code, 200)
         self.assertEqual(journallist.read(), [])
 
+    def test_other_settings_and_backfill_keep_the_latest_journals(self):
+        phone = app.app.test_client()
+        journallist.write([self.journal])
+        added = {"id": "S456", "name": "New journal", "enabled": True, "days": 28}
+        desktop = self.client.post("/api/config", json={"journals": [self.journal, added]})
+        self.assertEqual(desktop.status_code, 200)
+        expected = desktop.get_json()["journals"]
+        original = self.csv.read_bytes()
+        with patch.object(journallist, "encode", side_effect=AssertionError("unexpected journal write")):
+            saved = phone.post("/api/config", json={"new_days": 5})
+            self.assertEqual(saved.status_code, 200)
+            self.assertEqual(saved.get_json()["journals"], expected)
+            backfill = phone.post("/api/backfill", json={"months": 3, "settings": {"new_days": 6}})
+            self.assertEqual(backfill.status_code, 200)
+            self.assertEqual(backfill.get_json()["settings"]["journals"], expected)
+        self.assertEqual(self.csv.read_bytes(), original)
+        self.assertEqual(app.load_config()["new_days"], 6)
+        self.job.assert_called_once()
+
     def test_failed_setup_does_not_run_follow_up_actions(self):
         app.load_config()
         with patch.object(os, "replace", side_effect=PermissionError):
