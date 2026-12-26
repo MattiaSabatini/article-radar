@@ -1391,10 +1391,21 @@ def tray_problem() -> "str | None":
     return None
 
 
+def fetch_on_open() -> bool:
+    """A tray click requests a manual fetch, independently of the startup preference."""
+    if status.get("running") or radar_server.restart_requested.is_set():
+        return False
+    try:
+        return not needs_setup(load_config()) and start_job(run_update_locked)
+    except Exception as exc:
+        # A settings or worker error must not prevent access to the page.
+        status["error"] = f"Could not start the download ({type(exc).__name__}). Try Fetch new again."
+        return False
+
+
 def show_tray() -> bool:
-    """Keep the restart command local to the tray menu."""
-    return tray.start(f"http://127.0.0.1:{phone.PORT}", restart=radar_server.restart_requested.set,
-                      describe=tray_text, problem=tray_problem)
+    return tray.start(f"http://127.0.0.1:{phone.PORT}", on_open=fetch_on_open,
+                      restart=radar_server.restart_requested.set, describe=tray_text, problem=tray_problem)
 
 
 def already_running() -> bool:

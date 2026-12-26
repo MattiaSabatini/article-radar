@@ -40,6 +40,33 @@ class DownloadJobTests(unittest.TestCase):
         self.client = app.app.test_client()
         self.log = root / "auto_fetch.log"
 
+    def test_open_uses_the_same_download_lock_as_manual_and_scheduled_fetches(self):
+        entered, finish = threading.Event(), threading.Event()
+
+        def working(*args):
+            entered.set()
+            finish.wait(5)
+            return []
+
+        self.update.side_effect = working
+        with patch.object(app, "load_config", return_value=dict(app.DEFAULT_CONFIG, setup_done=True)):
+            with scheduler.download_lock() as acquired:
+                self.assertTrue(acquired)
+                self.assertFalse(app.fetch_on_open())
+                self.update.assert_not_called()
+            try:
+                self.assertTrue(app.fetch_on_open())
+                self.assertTrue(entered.wait(3))
+                self.assertTrue(self.client.get("/api/status").get_json()["running"])
+                self.assertFalse(app.fetch_on_open())
+                self.assertFalse(self.client.post("/api/update", json={}).get_json()["started"])
+            finally:
+                finish.set()
+                self.wait_done()
+        self.update.assert_called_once()
+        self.assertIsNone(app.status["error"])
+        self.assertIsNone(scheduler.last_run())
+
     def wait_done(self):
         deadline = time.monotonic() + 5
         while app.status["running"] and time.monotonic() < deadline:

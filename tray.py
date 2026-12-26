@@ -1,6 +1,6 @@
 """The radar icon next to the clock (Windows notification area), shown while Article Radar runs as a server.
 
-Click: opens Article Radar in the browser. Right click: Open, Restart, Quit. If the icon is there, the
+Click: starts a fetch and opens Article Radar. Right click: Open, Restart, Quit. If the icon is there, the
 server is on (also for the phone). It needs the pystray package; without it the server just runs without icon.
 The icon is the News Radar one in orange, to tell the two apart; it turns red while something needs a look
 (a failed fetch, arXiv denying access...), and the tooltip says what.
@@ -19,8 +19,9 @@ _icon = None  # the icon on screen, if any
 _stop_refresh = None
 
 
-def start(url: str, restart, describe, before_quit=lambda: None, problem=lambda: None) -> bool:
-    """Show the icon in a background thread. restart() signals the server to relaunch the app.
+def start(url: str, *, on_open, restart, describe, before_quit=lambda: None, problem=lambda: None) -> bool:
+    """Show the icon in a background thread. on_open() requests a background download.
+    restart() signals the server to relaunch the app.
     problem() -> what needs a look (the icon turns red and the tooltip says it), or None; before_quit() runs
     before Quit stops the server. Returns False if the icon cannot be shown (pystray or Pillow missing, no
     desktop session). Showing it twice does nothing."""
@@ -35,6 +36,7 @@ def start(url: str, restart, describe, before_quit=lambda: None, problem=lambda:
     images = {False: Image.open(ICON_FILE), True: Image.open(ERROR_ICON_FILE)}
 
     def open_page(icon=None, item=None):
+        on_open()  # Set the download status before the page starts polling.
         webbrowser.open(url)
 
     def restart_server(icon, item):

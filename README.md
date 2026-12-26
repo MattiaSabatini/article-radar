@@ -126,7 +126,9 @@ The radar keeps running on this PC and the phone opens its page through **Tailsc
 links only your own devices (nothing is opened to the internet).
 1. Settings > Phone: tick **Keep Article Radar running in the background**. It then starts when you sign in, with an
    orange radar icon next to the clock and keeps running when you close the browser.
-   **Open Article Radar** opens the page. Use **Fetch new** on the page to download papers manually.
+   Clicking the icon or choosing **Open Article Radar** opens the page and starts **Fetch new**
+   in the background. An active download continues without starting another one. This works even
+   with fetching at startup turned off. Refreshing a browser tab does not trigger a download.
    Right-click the icon and choose **Restart** to load updated code. It waits for the current in-app
    download and pending saves, then starts the app again with the same startup settings. Refresh any
    open tabs to see changes to the page. **Quit** stops the app until you open it or sign in again.

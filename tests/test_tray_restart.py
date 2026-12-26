@@ -18,7 +18,7 @@ class RestartTests(unittest.TestCase):
         event.start()
         self.addCleanup(event.stop)
 
-    def test_tray_open_restart_and_quit_are_separate(self):
+    def test_tray_open_requests_a_fetch_before_showing_the_page(self):
         class Menu(list):
             SEPARATOR = None
 
@@ -31,19 +31,34 @@ class RestartTests(unittest.TestCase):
         with patch.dict(sys.modules, {"pystray": ui, "PIL": SimpleNamespace(Image=Mock())}), \
                 patch.object(threading.Thread, "start"), patch.object(app, "tray_text", return_value="Radar"), \
                 patch.object(tray.webbrowser, "open") as browser, patch.object(app, "start_job") as job, \
+                patch.object(app, "status", {"running": False}), \
+                patch.object(app, "load_config", return_value={"setup_done": True, "fetch_on_start": False}) as config, \
                 patch.object(tray.os, "_exit") as leave, patch.multiple(tray, _icon=None, _stop_refresh=None):
             self.assertTrue(app.show_tray())
             menu = ui.Icon.call_args.kwargs["menu"]
             self.assertEqual([item[0] for item in menu if item],
                              ["Open Article Radar", "Restart", "Quit (until next sign-in)"])
             self.assertTrue(menu[0][2])
+            job.assert_not_called()
+            browser.side_effect = lambda url: job.assert_called_once_with(app.run_update_locked)
             menu[0][1](icon, None)
             browser.assert_called_once_with("http://127.0.0.1:5000")
             self.assertFalse(self.pending.is_set())
+            # Opening always works, including during a download, setup, or a read error.
+            app.status["running"] = True
+            menu[0][1](icon, None)
+            app.status["running"] = False
+            with patch.object(app, "needs_setup", return_value=True):
+                menu[0][1](icon, None)
+            config.side_effect = OSError("private detail")
+            menu[0][1](icon, None)
+            self.assertNotIn("private detail", app.status["error"])
+            config.side_effect = None
             menu[1][1](icon, None)
             self.assertTrue(self.pending.is_set())
-            job.assert_not_called()
-            self.assertEqual(browser.call_count, 1)
+            menu[0][1](icon, None)  # a restart is pending
+            job.assert_called_once_with(app.run_update_locked)
+            self.assertEqual(browser.call_count, 5)
             leave.assert_not_called()
             stopped = tray._stop_refresh
             menu[-1][1](icon, None)
