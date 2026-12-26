@@ -1,6 +1,7 @@
 """Article Radar: local server with a web interface. Start with: python app.py"""
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -8,6 +9,7 @@ import time
 import webbrowser
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import quote, urlsplit
 
 from flask import Flask, Response, jsonify, render_template, request
 
@@ -629,15 +631,42 @@ def info():
                    seeds_file=str(feedback.SEEDS.file), feedback_file=str(feedback.FEEDBACK.file))
 
 
-COLS = ("p.id,p.title,p.authors,p.abstract,p.published,p.categories,p.url,p.journal,p.source,p.doi,p.hl,"
+COLS = ("p.id,p.title,p.authors,p.abstract,p.published,p.categories,p.url,p.journal,p.source,p.doi,p.arxiv_id,p.hl,"
         "EXISTS(SELECT 1 FROM bookmarks b WHERE b.paper_id=p.id) AS saved")
 JOINS = "LEFT JOIN votes v ON v.paper_id=p.id LEFT JOIN seeds s ON s.paper_id=p.id"
+
+
+def version_links(paper):
+    """Offer two destinations only when the archive identifies both versions."""
+    # A paper imported from arXiv first can have its preprint ID only in the primary key.
+    aid = paper["arxiv_id"] or (paper["id"] if paper["source"] == "arxiv" else "")
+    if not fetch.ID_RE.fullmatch(aid):
+        return None
+    doi = (paper["doi"] or "").strip()
+    if doi:
+        if not re.fullmatch(r"10\.\d{4,9}/\S+", doi) or doi.lower().startswith("10.48550/arxiv."):
+            return None
+        journal = "https://doi.org/" + quote(doi)
+    elif paper["source"] == "journal" and paper["url"]:
+        # OpenAlex sometimes provides a publisher landing page without a DOI.
+        journal = paper["url"]
+        try:
+            target = urlsplit(journal)
+            host = (target.hostname or "").lower().rstrip(".")
+        except ValueError:
+            return None
+        if target.scheme not in ("http", "https") or not host or host == "arxiv.org" or host.endswith(".arxiv.org"):
+            return None
+    else:
+        return None
+    return {"arxiv": "https://arxiv.org/abs/" + aid, "journal": journal}
 
 
 def pack(rows, scores: dict) -> list[dict]:
     out = []
     for r in rows:
         d = dict(r)
+        d["versions"] = version_links(r)
         d["saved"] = bool(d["saved"])
         d["has_abstract"] = bool(d["abstract"])
         d["hl"] = highlight.span(d.pop("hl", None)) if d["abstract"] else None  # [start, end] of the key sentence
@@ -698,6 +727,7 @@ def similar():
         results = []
         for row in page_rows(c, list(scores)):
             paper = {key: row[key] for key in fields}
+            paper["versions"] = version_links(row)
             paper["saved"] = bool(row["saved"])
             paper["similarity"] = scores[row["id"]]
             results.append(paper)

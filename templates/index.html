@@ -87,6 +87,12 @@
   .title { font-weight: 600; color: var(--text); text-decoration: none; }
   .title:hover { color: var(--accent); }
   .sub { font-size: 13px; color: var(--muted); margin: 2px 0 6px; }
+  .versions { display: inline-flex; gap: 5px; margin: 3px 8px 3px 0; vertical-align: middle; }
+  .versions a { position: relative; display: inline-flex; gap: 4px; align-items: center;
+                font-size: 12px; font-weight: 600; text-decoration: none; color: var(--accent);
+                background: var(--card); padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; }
+  .versions a::after { content: "↗"; }
+  .versions a:hover, .versions a:focus-visible { background: var(--tag); border-color: var(--accent); }
   .tag { display: inline-block; font-size: 12px; background: var(--tag); border-radius: 5px;
          padding: 0 6px; margin-right: 6px; color: var(--text); }
   .tag.warn { color: var(--muted); font-style: italic; }
@@ -121,10 +127,13 @@
   #similarResults li { display: flex; align-items: center; }
   #similarResults .bookmark { flex: none; padding: 8px; margin-right: 12px; }
   #similarResults li + li { border-top: 1px solid var(--line); }
-  .related { flex: 1; min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px;
-             padding: 12px 18px; text-decoration: none; color: inherit; }
-  a.related:hover, a.related:focus-visible { background: var(--tag); outline-offset: -3px; }
-  .related b { grid-row: span 2; color: var(--accent); font-variant-numeric: tabular-nums; }
+  .related { position: relative; flex: 1; min-width: 0; display: grid;
+             grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; padding: 12px 18px; }
+  .related b { color: var(--accent); font-variant-numeric: tabular-nums; }
+  .related .versions, .related .meta { grid-column: 2; }
+  /* Keep the row clickable without nesting the two version links inside the title link. */
+  .related a.title::after { content: ""; position: absolute; inset: 0; }
+  .related:has(a.title:hover), .related:has(a.title:focus-visible) { background: var(--tag); }
   .related .meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .empty { text-align: center; color: var(--muted); padding: 50px 0; }
   #more { display: none; margin: 8px auto 0; }
@@ -142,6 +151,8 @@
     main { padding: 10px 8px 60px; }
     .card { padding: 12px; gap: 10px; }
     .score { width: 34px; font-size: 15px; }
+    .versions { display: flex; margin: 5px 0; }
+    .versions a { min-height: 36px; padding: 5px 10px; }
     .votes button { flex: 1 1 auto; }
     .votes .later { flex-basis: 100%; }
     #similarResults .bookmark { min-width: 40px; }
@@ -666,6 +677,26 @@ function bookmarkButton(p, leave) {
   return button;
 }
 
+function paperTitle(p) {
+  const title = el(p.url ? "a" : "span", "title", p.title);
+  if (p.url) {
+    title.href = p.url; title.target = "_blank"; title.rel = "noopener";
+  }
+  return title;
+}
+
+function addVersionLinks(box, p) {
+  if (!p.versions) return;
+  const links = el("span", "versions");
+  for (const [label, url] of [["arXiv", p.versions.arxiv], ["Journal", p.versions.journal]]) {
+    const link = el("a", "", label);
+    link.href = url; link.target = "_blank"; link.rel = "noopener noreferrer";
+    link.title = label === "arXiv" ? "Open preprint on arXiv" : "Open published version";
+    links.append(link);
+  }
+  box.append(links);
+}
+
 // A single dialog preserves the current list, filters and scroll position.
 let similarSeq = 0;
 async function showSimilar(p) {
@@ -683,14 +714,12 @@ async function showSimilar(p) {
     const list = el("ol");
     for (const paper of data.papers) {
       const item = el("li");
-      const link = el(paper.url ? "a" : "div", "related");
-      if (paper.url) {
-        link.href = paper.url; link.target = "_blank"; link.rel = "noopener";
-      }
+      const related = el("div", "related");
       const info = [paper.journal, paper.published?.slice(0, 10), paper.authors].filter(Boolean).join(" · ");
-      link.append(el("b", "", paper.similarity.toFixed(3)), el("span", "title", paper.title),
-                  el("span", "meta", info));
-      item.append(link, bookmarkButton(paper));
+      related.append(el("b", "", paper.similarity.toFixed(3)), paperTitle(paper));
+      addVersionLinks(related, paper);
+      related.append(el("span", "meta", info));
+      item.append(related, bookmarkButton(paper));
       list.append(item);
     }
     results.replaceChildren(list);
@@ -708,10 +737,9 @@ function card(p, personalized = true) {
   score.appendChild(el("small", "", "match"));
 
   const body = el("div", "body");
-  const t = el("a", "title", p.title);
-  t.href = p.url; t.target = "_blank"; t.rel = "noopener";
 
   const sub = el("div", "sub");
+  addVersionLinks(sub, p);
   if (p.journal) sub.appendChild(el("span", "tag", p.journal));
   if (!p.has_abstract) sub.appendChild(el("span", "tag warn", "no abstract, ranked by title"));
   sub.appendChild(document.createTextNode(
@@ -719,7 +747,7 @@ function card(p, personalized = true) {
 
   const abs = el("div", "abs clamp");
   fillAbstract(abs, p, false);
-  body.append(t, sub);
+  body.append(paperTitle(p), sub);
   if (p.has_abstract) {
     const more = el("button", "more", "show all");
     more.onclick = () => {
