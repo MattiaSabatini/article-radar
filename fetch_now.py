@@ -12,13 +12,18 @@ from __future__ import annotations
 import sys
 from datetime import datetime
 
+import scheduler
+
+if __name__ == "__main__":
+    # Wait before importing the app or reserving the download slot.
+    scheduler.wait_for_daily_time()
+
 import app
 import db
 import digest
 import highlight
 import local_backup
 import pipeline
-import scheduler
 
 
 def missed_today(now: datetime | None = None) -> bool:

@@ -107,6 +107,10 @@ When you close the browser window the app quits by itself (a download in progres
 | OpenAlex API key | optional and free (openalex.org/settings/api): 10 times more journal requests per day | |
 
 ### Digest by Telegram or email
+On Windows, if the existing scheduled task launches up to an hour before the time saved
+in **Settings**, the windowless launcher waits until that time. Manual downloads remain
+available while it waits. Use **Install / update daily task** to change the Windows trigger.
+
 The digest is sent after the daily automatic fetch, once every N days. It shows the match score, source, date,
 linked title and authors. Papers you voted on, seeds, papers moved to Unvoted by hand and previously sent papers
 are left out. Your low-match filter and **minimum match** apply to every pick.

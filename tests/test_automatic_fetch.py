@@ -17,6 +17,54 @@ import journals
 import scheduler
 
 
+class DailyTimeTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.config = root / "config.json"
+        self.config.write_text('{"auto_fetch_time":"13:00"}', encoding="utf-8")
+        self.clock = datetime(2026, 12, 26, 12, 0)
+        self.launcher = SimpleNamespace(executable="pythonw.exe", argv=["fetch_now.py"])
+        stack.enter_context(patch.object(db, "DB_PATH", root / "papers.db"))
+        stack.enter_context(patch.multiple(scheduler, HERE=root, WINDOWS=True, sys=self.launcher,
+                                           datetime=SimpleNamespace(now=lambda: self.clock),
+                                           time=SimpleNamespace(sleep=self.advance)))
+
+    def advance(self, seconds):
+        self.assertGreater(seconds, 0)
+        self.assertLessEqual(seconds, 60)
+        self.clock += timedelta(seconds=seconds)
+        self.assertFalse((scheduler.HERE / "download.lock").exists())
+
+    def test_noon_trigger_waits_for_one_without_reserving_the_download(self):
+        scheduler.wait_for_daily_time()
+        self.assertEqual(self.clock, datetime(2026, 12, 26, 13))
+        scheduler.wait_for_daily_time()
+        self.assertEqual(self.clock, datetime(2026, 12, 26, 13))
+        self.clock += timedelta(hours=2)
+        scheduler.wait_for_daily_time()
+        self.assertEqual(self.clock, datetime(2026, 12, 26, 15))
+
+    def test_manual_runs_and_cron_do_not_wait(self):
+        self.launcher.executable = "python.exe"
+        scheduler.wait_for_daily_time()
+        self.launcher.executable = "pythonw.exe"
+        self.launcher.argv.append("--if-missed")
+        scheduler.wait_for_daily_time()
+        self.launcher.argv.pop()
+        with patch.object(scheduler, "WINDOWS", False):
+            scheduler.wait_for_daily_time()
+        self.assertEqual(self.clock.hour, 12)
+
+    def test_legacy_task_is_still_recognized(self):
+        def query(args):
+            return SimpleNamespace(returncode=0 if args[-1] == scheduler.OLD_TASK_NAME else 1)
+
+        with patch.object(scheduler, "_run", side_effect=query):
+            self.assertTrue(scheduler.task_installed())
+
+
 class AutomaticFetchTests(unittest.TestCase):
     def setUp(self):
         stack = ExitStack()

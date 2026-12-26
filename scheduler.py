@@ -14,6 +14,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
@@ -85,6 +86,32 @@ def parse_time(text) -> tuple[int, int] | None:
     return (hour, minute) if hour < 24 and minute < 60 else None
 
 
+def wait_for_daily_time() -> None:
+    """Wait for a later configured time if Windows still uses an earlier trigger.
+
+    Only the windowless launcher waits. Limit this to an hour so two hours
+    of the task's three-hour budget remain for the download and background work.
+    """
+    if not WINDOWS or Path(sys.executable).name.lower() != "pythonw.exe" or len(sys.argv) != 1:
+        return
+    path = HERE / "config.json"
+    while True:
+        try:
+            cfg = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return
+        at = parse_time(cfg.get("auto_fetch_time")) if isinstance(cfg, dict) else None
+        if not at:
+            return
+        now = datetime.now()
+        start = now.replace(hour=at[0], minute=at[1], second=0, microsecond=0)
+        remaining = (start - now).total_seconds()
+        if not 0 < remaining <= 3600:
+            return
+        # Recheck local time after sleep or a settings change without holding any lock.
+        time.sleep(min(60, remaining))
+
+
 def last_run() -> str | None:
     try:
         return json.loads(_state_file().read_text(encoding="utf-8")).get("last_run")
@@ -140,7 +167,9 @@ def task_installed() -> bool | None:
         lines = _crontab()
         return None if lines is None else any(CRON_MARK in line for line in lines)
     try:
-        return _run(["schtasks", "/Query", "/TN", TASK_NAME]).returncode == 0
+        # The old task still launches fetch_now.py if Windows denied the name change.
+        return any(_run(["schtasks", "/Query", "/TN", name]).returncode == 0
+                   for name in (TASK_NAME, OLD_TASK_NAME))
     except OSError:
         return None
 
