@@ -125,6 +125,8 @@
   #similar { width: min(720px, 94vw); max-height: 85vh; padding: 0; border: 1px solid var(--line);
              border-radius: 12px; background: var(--card); color: var(--text); overflow-wrap: anywhere; }
   #similar[open] { display: flex; flex-direction: column; }
+  #similar #voteNotice { position: static; transform: none; flex: none; width: 100%; border: 0;
+                         border-top: 1px solid var(--line); border-radius: 0; box-shadow: none; }
   #similar::backdrop { background: rgb(10 18 35 / 45%); }
   #similar .heading { padding: 14px 18px; border-bottom: 1px solid var(--line); }
   #similar h2 { font-size: 18px; margin: 0; }
@@ -134,7 +136,14 @@
   #similarResults > .meta { padding: 18px; }
   #similarResults ol { list-style: none; margin: 0; padding: 0; }
   #similarResults li { display: flex; align-items: center; }
-  #similarResults .bookmark { flex: none; padding: 8px; margin-right: 12px; }
+  .relatedActions { flex: none; display: flex; align-items: center; gap: 6px; margin-right: 12px; }
+  .relatedActions button.act { padding: 6px; width: 38px; height: 38px; }
+  .relatedActions .up, .rating.liked { --vote-color: var(--good); }
+  .relatedActions .down, .rating.discarded { --vote-color: var(--bad); }
+  #similar .relatedActions .on, .rating { background: color-mix(in srgb, var(--vote-color) 15%, var(--card));
+                                         border: 1px solid var(--vote-color); }
+  #similar .relatedActions .on { box-shadow: inset 0 0 0 1px var(--vote-color); }
+  .rating { font-weight: 600; }
   #similarResults li + li { border-top: 1px solid var(--line); }
   .related { position: relative; flex: 1; min-width: 0; display: grid;
              grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; padding: 12px 18px; }
@@ -164,7 +173,10 @@
     .versions a { min-height: 36px; padding: 5px 10px; }
     .votes button { flex: 1 1 auto; }
     .votes .later { flex-basis: 100%; }
-    #similarResults .bookmark { min-width: 40px; }
+    #similarResults li { flex-direction: column; align-items: stretch; }
+    .related { flex: none; }
+    .relatedActions { margin: 0 12px 10px; justify-content: flex-end; gap: 10px; }
+    .relatedActions button.act { width: 42px; height: 42px; }
     #similar .heading, .related { padding: 10px 12px; }
   }
 </style>
@@ -648,13 +660,17 @@ function fillAbstract(box, p, open) {
   box.append(a.slice(from, hl[0]), el("mark", "", a.slice(hl[0], hl[1])), a.slice(hl[1]));
 }
 
+// Wait until the dialog closes before refreshing a list whose membership changed.
+let refreshAfterSimilar = false;
+$("similar").onclose = () => {
+  if ($("similar").open) return;
+  document.body.append($("voteNotice"));
+  if (refreshAfterSimilar) load();
+  refreshAfterSimilar = false;
+};
+
 // Read later is separate from voting and from moving an item to Unvoted.
 const bookmarkWrites = new Set();
-let refreshSaved = false;
-$("similar").onclose = () => {
-  if (refreshSaved && view === "saved") load();
-  refreshSaved = false;
-};
 
 function showBookmark(button, saved) {
   button.setAttribute("aria-pressed", String(saved));
@@ -683,7 +699,7 @@ function bookmarkButton(p, leave) {
       }
       if (view === "saved" && leave && !saved) leave();
       if (view === "saved" && !leave) {
-        if ($("similar").open) refreshSaved = true;
+        if ($("similar").open) refreshAfterSimilar = true;
         else load();
       }
     } catch {
@@ -717,6 +733,63 @@ function addVersionLinks(box, p) {
   box.append(links);
 }
 
+function markVote(up, down, label) {
+  up.classList.toggle("on", label === 1);
+  down.classList.toggle("on", label === -1);
+  up.setAttribute("aria-pressed", String(label === 1));
+  down.setAttribute("aria-pressed", String(label === -1));
+}
+
+function showRating(tag, label) {
+  tag.hidden = !label;
+  tag.textContent = label === 1 ? "Liked" : label === -1 ? "Discarded" : "";
+  tag.classList.toggle("liked", label === 1);
+  tag.classList.toggle("discarded", label === -1);
+}
+
+// An undo can happen after closing the dialog or opening it on another paper.
+function reflectVote(id, label) {
+  for (const row of document.querySelectorAll("[data-rating-id]")) {
+    if (row.dataset.ratingId !== id) continue;
+    const up = row.querySelector(".up");
+    if (up) markVote(up, row.querySelector(".down"), label);
+    const tag = row.querySelector(".rating");
+    if (tag) showRating(tag, label);
+  }
+}
+
+function refreshAfterRelatedVote() {
+  // Archive and Read later keep their cards. Voting can add or remove papers in these tabs.
+  if (["new", "unvoted", "liked", "disliked"].includes(view)) {
+    if (!$("similar").open) { load(); return; }
+    refreshAfterSimilar = true;
+  }
+  loadInfo();
+}
+
+function relatedActions(paper) {
+  const actions = el("div", "relatedActions");
+  if (!paper.seed) {
+    const up = el("button", "act up", "👍"), down = el("button", "act down", "👎");
+    for (const [button, value, title] of [[up, 1, "Interesting"], [down, -1, "Not interested"]]) {
+      button.title = title + " (click again to remove vote)";
+      button.setAttribute("aria-label", title + " — " + paper.title);
+      button.onclick = () => {
+        const label = button.classList.contains("on") ? 0 : value;
+        sendVote(paper, label, actions, result => {
+          reflectVote(paper.id, label);
+          refreshAfterRelatedVote();
+          if (result.undo) offerUndo(result, label, paper, null, refreshAfterRelatedVote);
+        });
+      };
+      actions.append(button);
+    }
+    markVote(up, down, paper.vote);
+  }
+  actions.append(bookmarkButton(paper));
+  return actions;
+}
+
 // A single dialog preserves the current list, filters and scroll position.
 let similarSeq = 0;
 async function showSimilar(p) {
@@ -724,22 +797,35 @@ async function showSimilar(p) {
   $("similarSource").textContent = p.title;
   const message = (text) => results.replaceChildren(el("div", "meta", text));
   message("Searching your archive…");
+  // A modal makes controls outside it inert, including the shared Undo button.
+  dialog.append($("voteNotice"));
   dialog.showModal();
   try {
     if (bookmarkWrites.size) await Promise.allSettled(bookmarkWrites);
-    const data = await api("/api/similar?id=" + encodeURIComponent(p.id));
+    let data, pending;
+    do {
+      pending = voteWrites;
+      await pending;
+      if (mine !== similarSeq || !dialog.open) return;
+      data = await api("/api/similar?id=" + encodeURIComponent(p.id));
+    } while (pending !== voteWrites);  // Undo was used while results were loading
     if (mine !== similarSeq || !dialog.open) return;
     if (data.error || data.message) return message(data.error || data.message);
     if (!data.papers.length) return message("No other papers are ready for comparison yet.");
     const list = el("ol");
     for (const paper of data.papers) {
       const item = el("li");
+      item.dataset.ratingId = paper.id;
       const related = el("div", "related");
       const info = [paper.journal, paper.published?.slice(0, 10), paper.authors].filter(Boolean).join(" · ");
       related.append(el("b", "", paper.similarity.toFixed(3)), paperTitle(paper));
       addVersionLinks(related, paper);
-      related.append(el("span", "meta", info));
-      item.append(related, bookmarkButton(paper));
+      const meta = el("span", "meta"), rating = el("span", "tag rating");
+      if (paper.seed) meta.append(el("span", "tag", "Seed"));
+      showRating(rating, paper.vote);
+      meta.append(rating, info);
+      related.append(meta);
+      item.append(related, relatedActions(paper));
       list.append(item);
     }
     results.replaceChildren(list);
@@ -771,12 +857,27 @@ function queueVote(action) {
   });
 }
 
-function offerUndo(result, label, title, marker, restore) {
+function sendVote(paper, label, controls, changed) {
+  if (controls.inert) return;
+  controls.inert = true;
+  queueVote(async () => {
+    dismissVote();
+    try {
+      const result = await api("/api/vote", {id: paper.id, label});
+      if (!result.ok) throw new Error(result.error);
+      changed(result);
+    } finally {
+      controls.inert = false;
+    }
+  });
+}
+
+function offerUndo(result, label, paper, marker, restore) {
   dismissVote();
   voteMarker = marker;
   const undo = $("undoVote");
   $("voteMessage").textContent = label === 1 ? "Liked" : label === -1 ? "Discarded" : "Vote removed";
-  $("voteTitle").textContent = title;
+  $("voteTitle").textContent = paper.title;
   undo.hidden = undo.disabled = false;
   $("voteNotice").hidden = false;
   voteTimer = setTimeout(dismissVote, result.undo_ms);
@@ -786,6 +887,7 @@ function offerUndo(result, label, title, marker, restore) {
     queueVote(async () => {
       const r = await api("/api/vote/undo", {token: result.undo});
       if (!r.ok) throw new Error(r.error);
+      reflectVote(paper.id, result.previous);
       restore();
       dismissVote();
     });
@@ -837,41 +939,30 @@ function card(p, personalized = true) {
       else checkEmpty();
     }, 250);
   };
-  const markVote = label => {
-    up.classList.toggle("on", label === 1);
-    down.classList.toggle("on", label === -1);
-  };
   const send = (label, keepCard = false) => {
-    if (votes.inert || c.classList.contains("gone")) return;
-    votes.inert = true;
+    if (c.classList.contains("gone")) return;
     const origin = view;
-    queueVote(async () => {
-      dismissVote();
-      const result = await api("/api/vote", {id: p.id, label});
-      votes.inert = false;
-      if (!result.ok) throw new Error(result.error);
+    sendVote(p, label, votes, result => {
       if (!result.undo) { load(); return; }
       let marker;
       // The first like can move other papers between New and Unvoted immediately.
       if (!personalized && label === 1 && c.isConnected && view === origin) {
         load();
       } else if (keepCard) {
-        markVote(label);
+        markVote(up, down, label);
       } else if (c.isConnected && view === origin) {
         marker = document.createComment("vote");
         c.before(marker);
         leave();
       }
       loadInfo();
-      offerUndo(result, label, p.title, marker, () => {
+      offerUndo(result, label, p, marker, () => {
         // A tab change, new search or first like may have replaced the entire list.
         if (view !== origin || !(keepCard ? c.isConnected : marker?.isConnected)) {
           load();
           return;
         }
-        if (keepCard) {
-          markVote(result.previous);
-        } else {
+        if (!keepCard) {
           $("list").querySelector(".empty")?.remove();
           c.classList.remove("gone");
           marker.replaceWith(c);
@@ -894,7 +985,8 @@ function card(p, personalized = true) {
     if (p.seed) {
       votes.appendChild(el("span", "tag", "seed"));
     } else {
-      markVote(p.vote);
+      votes.dataset.ratingId = p.id;
+      markVote(up, down, p.vote);
       up.onclick = () => send(up.classList.contains("on") ? 0 : 1, true);
       down.onclick = () => send(down.classList.contains("on") ? 0 : -1, true);
       votes.append(up, down);

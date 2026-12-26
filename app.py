@@ -723,12 +723,13 @@ def similar():
             if not c.execute("SELECT 1 FROM papers WHERE id=?", (pid,)).fetchone():
                 return jsonify(error="This paper is no longer in the archive."), 404
             return jsonify(papers=[], message="This paper is not ready for comparison yet.")
-        fields = ("id", "title", "authors", "published", "journal", "url")
+        fields = ("id", "title", "authors", "published", "journal", "url", "vote")
         results = []
-        for row in page_rows(c, list(scores)):
+        for row in page_rows(c, list(scores), with_votes=True):
             paper = {key: row[key] for key in fields}
             paper["versions"] = version_links(row)
             paper["saved"] = bool(row["saved"])
+            paper["seed"] = bool(row["seed"])
             paper["similarity"] = scores[row["id"]]
             results.append(paper)
     return jsonify(papers=results)
