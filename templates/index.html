@@ -63,6 +63,15 @@
   #banner { padding: 8px 12px; border-radius: 8px; margin-bottom: 12px;
             background: var(--card); border: 1px solid var(--line); display: none; }
   #banner.err { border-color: var(--bad); color: var(--bad); }
+  #voteNotice { position: fixed; z-index: 10; bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+                left: 50%; transform: translateX(-50%); width: min(440px, calc(100% - 24px));
+                display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 16px;
+                border: 1px solid var(--line); border-radius: 12px; background: var(--card);
+                box-shadow: 0 4px 24px rgb(0 0 0 / 20%); }
+  #voteStatus { flex: 1; min-width: 0; font-size: 14px; }
+  #voteTitle { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #undoVote { color: var(--accent); background: var(--tag); font-weight: 600; min-height: 40px; }
+  #undoVote:hover { border-color: var(--accent); }
   /* progress bar of Fetch new */
   #progress { margin: -6px 0 12px; display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
   #progress[hidden] { display: none; }
@@ -79,7 +88,7 @@
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px;
           padding: 14px 16px; margin-bottom: 12px; display: flex; gap: 14px;
           transition: opacity .25s, transform .25s; }
-  .card.gone { opacity: 0; transform: translateX(30px); }
+  .card.gone { opacity: 0; transform: translateX(30px); pointer-events: none; }
   .score { flex: none; width: 46px; text-align: center; font-weight: 600;
            font-size: 17px; color: var(--accent); }
   .score small { display: block; font-weight: 400; font-size: 11px; color: var(--muted); }
@@ -454,6 +463,14 @@
   <button class="act" id="more">Show more</button>
 </main>
 
+<div id="voteNotice" hidden>
+  <div id="voteStatus" role="status" aria-live="polite" aria-atomic="true">
+    <strong id="voteMessage"></strong>
+    <div class="meta" id="voteTitle"></div>
+  </div>
+  <button type="button" class="act" id="undoVote">Undo</button>
+</div>
+
 <template id="bookmarkButton">
   <button type="button" class="act bookmark">
     <svg aria-hidden="true" width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor"
@@ -567,8 +584,11 @@ function summaryText(i) {
   return `${mode}${i.seeds} ${i.seeds === 1 ? "seed" : "seeds"} · ${i.liked} 👍 / ${i.disliked} 👎 · ${papersLabel(i.papers)} stored`;
 }
 
+let infoSeq = 0;
 async function loadInfo() {
+  const mine = ++infoSeq;
   const i = await api("/api/info");
+  if (mine !== infoSeq) return;
   window.firstUse = !i.seeds && !i.liked;  // nothing to learn from yet: show how to start
   window.setupShown = !!i.setup;            // first start: the welcome page replaces the list until Start
   if (window.setupShown && !window.setupFilled) {
@@ -728,6 +748,50 @@ async function showSimilar(p) {
   }
 }
 
+// Serialize rapid votes so the Undo button always refers to the last click.
+let voteWrites = Promise.resolve();
+let voteTimer, voteMarker;
+function dismissVote() {
+  clearTimeout(voteTimer);
+  voteMarker?.remove();
+  voteMarker = null;
+  $("undoVote").onclick = null;
+  $("voteNotice").hidden = true;
+}
+
+function queueVote(action) {
+  voteWrites = voteWrites.then(action).catch(() => {
+    dismissVote();
+    $("voteMessage").textContent = "Could not confirm the change. Check your vote.";
+    $("voteTitle").textContent = "";
+    $("undoVote").hidden = true;
+    $("voteNotice").hidden = false;
+    voteTimer = setTimeout(dismissVote, 5000);
+    load();
+  });
+}
+
+function offerUndo(result, label, title, marker, restore) {
+  dismissVote();
+  voteMarker = marker;
+  const undo = $("undoVote");
+  $("voteMessage").textContent = label === 1 ? "Liked" : label === -1 ? "Discarded" : "Vote removed";
+  $("voteTitle").textContent = title;
+  undo.hidden = undo.disabled = false;
+  $("voteNotice").hidden = false;
+  voteTimer = setTimeout(dismissVote, result.undo_ms);
+  undo.onclick = () => {
+    clearTimeout(voteTimer);
+    undo.disabled = true;
+    queueVote(async () => {
+      const r = await api("/api/vote/undo", {token: result.undo});
+      if (!r.ok) throw new Error(r.error);
+      restore();
+      dismissVote();
+    });
+  };
+}
+
 function card(p, personalized = true) {
   const c = el("div", "card");
   if (trackShown.has(view)) c.dataset.id = p.id;
@@ -767,24 +831,56 @@ function card(p, personalized = true) {
     total = Math.max(0, total - 1); offset = Math.max(0, offset - 1);
     $("count").textContent = papersLabel(total);
     setTimeout(() => {
-      if (!c.isConnected) return;
+      if (!c.isConnected || !c.classList.contains("gone")) return;
       c.remove();
       if (trackShown.has(view) && total && !$("list").children.length) load();
       else checkEmpty();
     }, 250);
   };
-  const send = async (label, keepCard) => {
-    await api("/api/vote", {id: p.id, label});
-    // The first like can move other papers between New and Unvoted immediately.
-    if (!personalized && label === 1 && c.isConnected && (view === "new" || view === "unvoted")) {
-      return load();
-    }
-    if (keepCard) {
-      up.classList.toggle("on", label === 1); down.classList.toggle("on", label === -1);
-    } else {
-      leave();
-    }
-    loadInfo();
+  const markVote = label => {
+    up.classList.toggle("on", label === 1);
+    down.classList.toggle("on", label === -1);
+  };
+  const send = (label, keepCard = false) => {
+    if (votes.inert || c.classList.contains("gone")) return;
+    votes.inert = true;
+    const origin = view;
+    queueVote(async () => {
+      dismissVote();
+      const result = await api("/api/vote", {id: p.id, label});
+      votes.inert = false;
+      if (!result.ok) throw new Error(result.error);
+      if (!result.undo) { load(); return; }
+      let marker;
+      // The first like can move other papers between New and Unvoted immediately.
+      if (!personalized && label === 1 && c.isConnected && view === origin) {
+        load();
+      } else if (keepCard) {
+        markVote(label);
+      } else if (c.isConnected && view === origin) {
+        marker = document.createComment("vote");
+        c.before(marker);
+        leave();
+      }
+      loadInfo();
+      offerUndo(result, label, p.title, marker, () => {
+        // A tab change, new search or first like may have replaced the entire list.
+        if (view !== origin || !(keepCard ? c.isConnected : marker?.isConnected)) {
+          load();
+          return;
+        }
+        if (keepCard) {
+          markVote(result.previous);
+        } else {
+          $("list").querySelector(".empty")?.remove();
+          c.classList.remove("gone");
+          marker.replaceWith(c);
+          total++; offset++;
+          $("count").textContent = papersLabel(total);
+        }
+        loadInfo();
+      });
+    });
   };
   if (view === "new" || view === "unvoted") {
     up.onclick = () => send(1); down.onclick = () => send(-1);
@@ -798,7 +894,7 @@ function card(p, personalized = true) {
     if (p.seed) {
       votes.appendChild(el("span", "tag", "seed"));
     } else {
-      up.classList.toggle("on", p.vote === 1); down.classList.toggle("on", p.vote === -1);
+      markVote(p.vote);
       up.onclick = () => send(up.classList.contains("on") ? 0 : 1, true);
       down.onclick = () => send(down.classList.contains("on") ? 0 : -1, true);
       votes.append(up, down);
@@ -833,7 +929,7 @@ function checkEmpty() {
       unvoted: "Nothing older waiting for a vote.",
       new: "Nothing new in the last days. Older papers waiting for a vote are in Unvoted; press “Fetch new” for new ones.",
     }[$("q").value.trim() ? "search" : view] || "Nothing to show. Add some seeds and press “Fetch new”.";
-    $("list").innerHTML = `<div class="empty">${msg}</div>`;
+    $("list").appendChild(el("div", "empty", msg));  // keep the last vote's position marker
   }
 }
 
@@ -843,6 +939,7 @@ async function load(append) {
   const mine = ++loadSeq;
   const list = $("list"), more = $("more");
   if (!append) { list.innerHTML = ""; offset = 0; more.style.display = "none"; }
+  await voteWrites;
   if (bookmarkWrites.size) await Promise.allSettled(bookmarkWrites);
   if (mine !== loadSeq) return;
   const start = offset;
@@ -865,7 +962,7 @@ async function load(append) {
     if (mine === loadSeq) more.disabled = false;
   }
   if (mine !== loadSeq) return;  // a newer load started while this one waited: it will draw instead
-  if (body && start !== offset) return load(true);  // a vote completed during the request
+  if (append && start !== offset) return load(true);  // a vote or undo completed during the request
   r.papers.forEach((p) => list.appendChild(card(p, r.personalized)));
   total = r.total; offset += r.papers.length;
   more.style.display = pagedViews.has(view) && (r.has_more ?? (offset < total)) ? "block" : "none";

@@ -44,6 +44,9 @@ Next time, open the app from the desktop icon (on Linux also from the applicatio
   have not voted on yet; they wait there until you do. **⏭ Move to Unvoted** sends a paper there without a vote
   ("not now"): it does not change the ranking, and the digest leaves it out.
 - **Liked**, **Discarded**, **Seeds**: what you voted and the papers you started from. **Archive**: everything stored.
+- **Undo** appears for five seconds after you vote, change a vote or remove one. It restores the previous
+  vote and its date. In the same list, a card that disappeared returns to its former position. Only the
+  most recent vote can be undone. Your PC and phone share this history.
 - When both versions are available, **arXiv** opens the preprint and **Journal** opens the published paper
   in a new tab. These links also appear in **Similar papers**. The title still opens the original source.
 - You can add a seed by arXiv ID or link even when you already have the journal version. Article Radar

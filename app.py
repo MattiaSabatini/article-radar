@@ -868,14 +868,25 @@ def bookmark():
 
 @app.route("/api/vote", methods=["POST"])
 def vote():
-    data = request.get_json()
-    label = int(data["label"])
-    if label == 0:
-        with db.db() as c:
-            c.execute("DELETE FROM votes WHERE paper_id=?", (data["id"],))
-    else:
-        pipeline.set_votes([data["id"]], label)
-    feedback.FEEDBACK.export_soon()  # written once, a moment after the last vote of a burst
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("id"), str) or not data["id"].strip():
+        return jsonify(error="A paper ID is required."), 400
+    if type(data.get("label")) is not int or data["label"] not in (-1, 0, 1):
+        return jsonify(error="Invalid vote."), 400
+    change = feedback.record_vote(data["id"], data["label"])
+    if not change:
+        return jsonify(ok=True, undo=None)
+    return jsonify(ok=True, undo=change.token, undo_ms=feedback.UNDO_SECONDS * 1000,
+                   previous=change.before["label"] if change.before else 0)
+
+
+@app.route("/api/vote/undo", methods=["POST"])
+def undo_vote():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("token"), str) or not data["token"]:
+        return jsonify(error="Missing undo token."), 400
+    if not feedback.undo_vote(data["token"]):
+        return jsonify(error="This vote can no longer be undone."), 409
     return jsonify(ok=True)
 
 
