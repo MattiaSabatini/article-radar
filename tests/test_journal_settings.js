@@ -7,8 +7,8 @@ const html = fs.readFileSync(path.join(__dirname, "../templates/index.html"), "u
 const section = (start, end) => html.slice(html.indexOf(start), html.indexOf(end, html.indexOf(start)));
 const script = [
   section('let view = "new";', "/* ---------- paper cards"),
-  section("async function requestDownload(", '$("digTest").onclick'),
-  section('$("jreload").onclick', '$("jq").onkeydown'),
+  section("async function requestDownload(", '$("tgDetect").onclick'),
+  section('async function loadSchedule()', '$("jq").onkeydown'),
 ].join("\n");
 const copy = value => JSON.parse(JSON.stringify(value));
 let rows = [{name: "First", id: "S1", enabled: true, days: 7}];
@@ -56,7 +56,60 @@ async function openPage() {
   return page;
 }
 
+async function testDraftChanges() {
+  const page = await openPage();
+  const field = page.field, notice = field("saveNotice");
+  assert(html.includes('id="saveNotice" role="status"'));
+  const controls = {
+    cats: "math.AG,cs.LG", okey: "sample-key", hideBelow: "10", newDays: "6",
+    autoTime: "14:00", fetchOnStart: true, digEnabled: true, digEvery: "2", digTop: "8",
+    digMin: "12", emailOn: false, telegramOn: false, emailTo: "reader@example.org",
+    smtpHost: "example.org", smtpPort: "465", smtpSec: "ssl", smtpUser: "reader",
+    smtpPass: "sample-password", tgToken: "sample-token", tgChat: "123",
+  };
+  for (const [id, value] of Object.entries(controls)) {
+    const key = typeof value === "boolean" ? "checked" : "value";
+    const saving = field("saveCfg").onclick();
+    assert(field("saveCfg").disabled);
+    field(id)[key] = value;
+    assert.equal(await saving, false, id);
+    assert.match(notice.textContent, /Press Save settings again/);
+    assert(!notice.textContent.includes("sample-"));
+    assert.equal(field(id)[key], value);
+    assert(!field("saveCfg").disabled);
+    assert(await page.save(false));
+    assert.equal(notice.textContent, "Settings saved.");
+    assert.deepEqual(page.sent, copy(page.settingsDraft()));
+  }
+
+  // Changing a value back and typing in a search box do not create unsaved settings.
+  const unchanged = page.save(false);
+  field("newDays").value = "7";
+  field("newDays").value = "6";
+  field("jfind").value = "search";
+  assert(await unchanged);
+  field("jfind").value = "";
+
+  // Follow-up requests must not run with the old settings. The fake server rejects them.
+  for (const action of ["digTest", "taskInstall", "taskRemove", "okeycheck"]) {
+    const pending = field(action).onclick();
+    field("fetchOnStart").checked = !field("fetchOnStart").checked;
+    await pending;
+    assert.match(notice.textContent, /Press Save settings again/);
+  }
+
+  const backfill = page.save(true, 3);
+  field("newDays").value = "8";
+  assert.equal(await backfill, false);
+  page.banner("Download in progress", false);
+  assert.match(notice.textContent, /Backfill started.*Press Save settings again/);
+  assert.equal(page.sent.new_days, "6");
+  assert(await page.save(false));
+  assert.equal(page.sent.new_days, "8");
+}
+
 async function test() {
+  await testDraftChanges();
   const pc = await openPage(), phone = await openPage();
   pc.showFound([{name: "Second", id: "S2"}]);
   pc.field("jresults").children[0].children[0].onclick();
@@ -75,9 +128,22 @@ async function test() {
   assert.equal(phone.list().length, 2);
   assert.equal(rows[1].id, "S2");
 
+  // A new edit to another field keeps the server's normalized journal list on retry.
+  phone.toggle();
+  const pending = phone.save(false);
+  phone.field("newDays").value = "7";
+  assert.equal(await pending, false);
+  assert.equal(rows[0].enabled, false);
+  assert(await phone.save(false));
+  assert.equal(phone.sent.new_days, "7");
+  assert(!("journals" in phone.sent));
+  phone.toggle();
+  assert(await phone.save(false));
+
   pc.list()[1].children[2].onclick(); // remove the second journal
   pc.fail = true;
   assert.equal(await pc.save(false), false);
+  assert.equal(pc.field("saveNotice").textContent, "Try again");
   assert.equal(rows.length, 2);
   pc.fail = false;
   assert(await pc.save(false));
@@ -104,6 +170,6 @@ async function test() {
   phone.list()[0].children[2].onclick();
   assert(await phone.save(true, 3));
   assert.deepEqual(phone.sent.journals, []);
-  console.log("Journal settings across tabs, retries, reload and backfill passed");
+  console.log("Settings edits during save, journal lists across tabs, retries and backfill passed");
 }
 test().catch(error => { console.error(error); process.exitCode = 1; });

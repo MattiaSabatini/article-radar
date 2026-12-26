@@ -209,7 +209,11 @@ Article Radar. Some desktop archive tools cannot unpack this compression method.
 Running `backup_data.bat` on Windows or `python csv_export.py` on Linux exports fresh CSVs to
 `databackup/` on request. For recovery, use the weekly ZIP, which includes dates and digest history.
 
-**Saving settings.** Article Radar sends the journal list only if you changed it on this page.
+**Saving settings.** If you edit a setting while a save is in progress, the form keeps your
+latest edits and shows a reminder beside **Save settings**. Press it again to save those edits.
+A **Backfill** already started uses the settings submitted when you clicked it.
+
+Article Radar sends the journal list only if you changed it on this page.
 Saving other settings or starting **Backfill** keeps changes made to the list on another device
 and shows the latest saved list. If you edit the list on two devices, the last saved list wins.
 Use **Reload from file** before editing to pick up changes made elsewhere.

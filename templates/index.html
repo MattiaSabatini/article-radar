@@ -65,8 +65,9 @@
   #banner { padding: 8px 12px; border-radius: 8px; margin-bottom: 12px;
             background: var(--card); border: 1px solid var(--line); display: none; }
   #banner.err { border-color: var(--bad); color: var(--bad); }
-  #downloadNotice { color: var(--bad); }
-  #downloadNotice:empty { display: none; }
+  #downloadNotice, #saveNotice.err { color: var(--bad); }
+  #downloadNotice:empty, #saveNotice:empty { display: none; }
+  #saveNotice { margin-top: 8px; }
   #voteNotice { position: fixed; z-index: 10; bottom: calc(16px + env(safe-area-inset-bottom, 0px));
                 left: 50%; transform: translateX(-50%); width: min(440px, calc(100% - 24px));
                 display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 16px;
@@ -269,6 +270,7 @@
         <button class="act primary" id="saveCfg">Save settings</button>
       </div>
     </div>
+    <div id="saveNotice" role="status"></div>
 
     <h3>New tab</h3>
     <label>
@@ -1359,6 +1361,14 @@ $("addSeed").onclick = async () => {
   if (input.value === text) input.value = "";
   startPolling();
 };
+// Download progress refreshes the main banner, so keep save feedback with the form.
+function showSaveNotice(message, error = false) {
+  const notice = $("saveNotice");
+  notice.className = error ? "err" : "";
+  notice.textContent = message;
+  if (error) notice.scrollIntoView({block: "center"});
+}
+
 async function saveSettings(url, data) {
   let result;
   try {
@@ -1367,17 +1377,12 @@ async function saveSettings(url, data) {
     result = {error: "Could not confirm the save. Check the connection and try again."};
   }
   if (!result.error) return result;
-  banner(result.error, true);
-  $("banner").scrollIntoView({block: "center"});
+  showSaveNotice(result.error, true);
   return null;
 }
 
-async function save(quiet, backfillMonths = null) {
-  if (!cfg) { banner("Wait for settings to load before saving.", true); return false; }
-  if ($("saveCfg").disabled) return false;
-  $("saveCfg").disabled = true;
-  const sentJournals = JSON.stringify(cfg.journals);
-  const settings = {
+function settingsDraft() {
+  return {
     categories: $("cats").value.split(","),
     openalex_api_key: $("okey").value, hide_below_score: $("hideBelow").value, new_days: $("newDays").value,
     auto_fetch_time: $("autoTime").value, fetch_on_start: $("fetchOnStart").checked,
@@ -1387,24 +1392,39 @@ async function save(quiet, backfillMonths = null) {
     smtp_host: $("smtpHost").value, smtp_port: $("smtpPort").value, smtp_security: $("smtpSec").value,
     smtp_user: $("smtpUser").value, smtp_password: $("smtpPass").value,
     telegram_token: $("tgToken").value, telegram_chat_id: $("tgChat").value};
+}
+
+async function save(quiet, backfillMonths = null) {
+  if (!cfg) { showSaveNotice("Wait for settings to load before saving.", true); return false; }
+  if ($("saveCfg").disabled) return false;
+  $("saveCfg").disabled = true;
+  const settings = settingsDraft(), sent = JSON.stringify(settings);
+  const sentJournals = JSON.stringify(cfg.journals);
   // An unchanged list may be older than edits from another tab or device.
   if (sentJournals !== savedJournals) settings.journals = cfg.journals;
   const backfill = backfillMonths !== null;
+  showSaveNotice(backfill ? "" : "Saving…");
   const result = backfill
     ? await requestDownload("/api/backfill", {months: backfillMonths, settings})
     : await saveSettings("/api/config", settings);
   $("saveCfg").disabled = false;
   if (!result) return false;  // leave the form and unsaved journal changes intact
   if (backfill) startPolling();
-  if (sentJournals !== JSON.stringify(cfg.journals)) {
-    // The submitted edits were saved, but the form now contains newer ones.
+  const journalsChanged = sentJournals !== JSON.stringify(cfg.journals);
+  if (journalsChanged) {
+    // Keep edits made after submission. Only advance the baseline for a list we sent.
     if ("journals" in settings) savedJournals = sentJournals;
-    banner("The journal list changed while saving. Press Save settings again to include those edits.", true);
+  } else {
+    cfg = backfill ? result.settings : result;
+    setJournalList(cfg.journals);
+  }
+  if (journalsChanged || sent !== JSON.stringify(settingsDraft())) {
+    const prefix = backfill ? "Backfill started. " : "";
+    showSaveNotice(prefix + "You made changes while saving. Press Save settings again to include them.", true);
     return false;
   }
-  cfg = backfill ? result.settings : result;
-  setJournalList(cfg.journals);
-  if (!quiet) { banner("Settings saved", false); load(); }
+  showSaveNotice(quiet ? "" : "Settings saved.");
+  if (!quiet) load();
   return true;
 }
 $("saveCfg").onclick = () => save(false);
