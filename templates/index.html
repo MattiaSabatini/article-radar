@@ -1344,7 +1344,8 @@ $("restoreBackup").onclick = async () => {
     if (r.error) { info.textContent = r.error; return; }
     alert("Restored " + r.votes + " votes and " + r.seeds + " seeds." +
       (r.recovery ? "\nYour previous profile was saved as " + r.recovery + "." : "") +
-      (r.missing ? " Use Fetch new or Backfill to recover details for " + r.missing + " papers where available." : ""));
+      (r.missing ? "\nUse Fetch new or Backfill to recover details for " + r.missing + " papers where available." : "") +
+      (r.warning ? "\n" + r.warning : ""));
     location.reload();
   } catch { info.textContent = "Could not confirm the restore. Reload to check your profile."; }
   finally { $("restoreBackup").disabled = false; }

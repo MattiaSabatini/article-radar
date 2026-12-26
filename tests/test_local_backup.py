@@ -179,6 +179,19 @@ class LocalBackupTests(unittest.TestCase):
         self.assertEqual(copies[0].name, result["recovery"])
         self.assertEqual(backup._read(copies[0]), previous)
 
+    def test_cleanup_error_after_commit_is_a_warning(self):
+        original = self.profile()
+        path = backup.weekly(self.start)
+        with db.db() as c:
+            c.execute("UPDATE votes SET label=-1")
+        previous = self.profile()
+        with patch.object(backup, "_rotate", side_effect=PermissionError("locked")):
+            response = app.app.test_client().post("/api/backups", json={"name": path.name, "confirm": True})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("older backup", response.json["warning"])
+        self.assertEqual(self.profile(), original)
+        self.assertEqual(backup._read(backup.directory() / response.json["recovery"]), previous)
+
     def test_restore_over_existing_keeps_cached_papers_and_recovery_point(self):
         original = self.profile()
         path = backup.weekly(self.start)

@@ -252,7 +252,11 @@ def restore(name: str) -> dict:
             if recovery:
                 recovery.unlink(missing_ok=True)
             raise
+        result = {"votes": len(data["votes"]), "seeds": len(data["seeds"]), "missing": missing,
+                  "recovery": recovery.name if recovery else None}
         if recovery:
-            _rotate()
-        return {"votes": len(data["votes"]), "seeds": len(data["seeds"]), "missing": missing,
-                "recovery": recovery.name if recovery else None}
+            try:
+                _rotate()
+            except OSError:
+                result["warning"] = "Restored successfully. An older backup could not be removed."
+        return result
