@@ -35,6 +35,7 @@ import radar_server
 import rank
 import scheduler
 import shortcut
+import source_merge
 import tray
 
 HERE = Path(__file__).parent
@@ -90,14 +91,17 @@ def load_config(*, create=True) -> dict:
     return cfg
 
 
-def save_config(cfg: dict, journal_rows=None):
+def save_config(cfg: dict, journal_rows=None, *, original=None):
     if journal_rows is None:
         config_file.write(CONFIG_PATH, cfg)
         return None
-    content = journallist.encode(journal_rows)
-    rows = journallist.decode(content)  # prepare the response before either file changes
     with journallist.editing():
-        config_file.write(CONFIG_PATH, cfg, (journallist.FILE, content))
+        rows = journallist.decode(journallist.encode(journal_rows))
+        if original is not None:
+            base = journallist.decode(journallist.encode(original))
+            latest = journallist.read() if journallist.FILE.exists() else []
+            rows = source_merge.merge(base, rows, latest, field="id")
+        config_file.write(CONFIG_PATH, cfg, (journallist.FILE, journallist.encode(rows)))
     return rows
 
 
@@ -1313,10 +1317,12 @@ def settings_changes(data, *, setup=False):
         if data["smtp_security"] not in ("starttls", "ssl", "none"):
             raise ValueError("Choose a valid SMTP security option.")
         changes["smtp_security"] = data["smtp_security"]
-    if "journals" in data:
-        if not isinstance(data["journals"], list):
+    for field in ("journals", "journals_base"):
+        if field not in data:
+            continue
+        if not isinstance(data[field], list):
             raise ValueError("Expected a list of journals.")
-        for number, row in enumerate(data["journals"], 1):
+        for number, row in enumerate(data[field], 1):
             if (not isinstance(row, dict) or not isinstance(row.get("name"), str) or not row["name"].strip()
                     or not isinstance(row.get("id"), str) or not isinstance(row.get("enabled", True), bool)):
                 raise ValueError(f"Check the name, ID and enabled option for journal {number}.")
@@ -1325,6 +1331,11 @@ def settings_changes(data, *, setup=False):
                                            or not 1 <= float(days) <= journallist.MAX_DAYS):
                 raise ValueError(f"Journal {number} needs a whole number of days from 1 to {journallist.MAX_DAYS}.")
     return changes
+
+
+@app.errorhandler(source_merge.SourceConflict)
+def source_conflict(error):
+    return jsonify(started=False, error=str(error), source_merge=error.plan), 409
 
 
 @app.route("/api/config", methods=["POST"])
@@ -1351,7 +1362,7 @@ def _apply_settings(data, changes):
             saved = journallist.read()
             save_config(cfg)
         else:
-            saved = save_config(cfg, rows)
+            saved = save_config(cfg, rows, original=data.get("journals_base"))
         return {**cfg, "journals": saved}
 
 

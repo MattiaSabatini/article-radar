@@ -69,6 +69,55 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(app.load_config()["new_days"], 6)
         self.job.assert_called_once()
 
+    def test_two_devices_keep_independent_changes_and_automatic_lookbacks(self):
+        a = dict(self.journal, days=None)
+        b = dict(self.journal, id="S2", name="B")
+        c = dict(self.journal, id="S3", name="C")
+        d = dict(self.journal, id="S4", name="D")
+        base = [a, b]
+        journallist.write(base)
+        phone = app.app.test_client()
+        self.assertEqual(self.client.post("/api/config", json={
+            "journals_base": base, "journals": [dict(a, days=30), c]}).status_code, 200)
+        result = phone.post("/api/config", json={
+            "journals_base": base, "journals": [dict(a, enabled=True), b, c, d]})
+        self.assertEqual(result.status_code, 200)
+        expected = [dict(a, enabled=True, days=30), c, d]
+        self.assertEqual(journallist.read(), [dict(j, mode="all") for j in expected])
+        self.assertEqual(result.get_json()["journals"], journallist.read())
+        self.assertNotIn("journals_base", config_file.read(self.path))
+
+    def test_conflicting_backfill_waits_for_choice_and_rechecks_when_retrying(self):
+        old = [self.journal]
+        latest = [dict(self.journal, enabled=True)]
+        app.save_config({"new_days": 4}, latest)
+        before = self.path.read_bytes(), self.csv.read_bytes()
+        settings = {"journals_base": old, "journals": [], "new_days": 9}
+        response = self.client.post("/api/backfill", json={"settings": settings})
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(response.get_json()["started"])
+        self.job.assert_not_called()
+        self.assertEqual(before, (self.path.read_bytes(), self.csv.read_bytes()))
+        plan = response.get_json()["source_merge"]
+        self.assertEqual(plan["current"], journallist.read())
+        self.assertEqual(plan["rows"][0]["mine"], [])
+        self.assertEqual(plan["rows"][0]["saved"], plan["current"])
+        # A third device saves a different journal while the user is deciding.
+        extra = dict(self.journal, id="S44", name="Added")
+        journallist.write(latest + [extra])
+        settings.update(journals_base=plan["current"], journals=plan["rows"][0]["mine"])
+        retry = self.client.post("/api/backfill", json={"settings": settings})
+        self.assertEqual(retry.status_code, 200)
+        self.job.assert_called_once()
+        self.assertEqual(journallist.read(), [dict(extra, mode="all")])
+        self.assertEqual(app.load_config()["new_days"], 9)
+
+    def test_invalid_baseline_cannot_clear_journals(self):
+        journallist.write([self.journal])
+        res = self.client.post("/api/config", json={"journals": [], "journals_base": [None]})
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(journallist.read(), [dict(self.journal, mode="all")])
+
     def test_failed_setup_does_not_run_follow_up_actions(self):
         app.load_config()
         with patch.object(os, "replace", side_effect=PermissionError):

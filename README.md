@@ -227,9 +227,11 @@ latest edits and shows a reminder beside **Save settings**. Press it again to sa
 A **Backfill** already started uses the settings submitted when you clicked it.
 
 Article Radar sends the journal list only if you changed it on this page.
-Saving other settings or starting **Backfill** keeps changes made to the list on another device
-and shows the latest saved list. If you edit the list on two devices, the last saved list wins.
-Use **Reload from file** before editing to pick up changes made elsewhere.
+When two devices edit the list, **Save settings** and **Backfill** combine independent edits.
+For example, one device can add a journal while the other disables a different one. If both
+change the same field differently, or one removes a journal the other edited, choose the
+version to keep. Canceling keeps your draft and leaves the saved settings unchanged.
+**Reload from file** replaces the list on this page with the saved list.
 
 You can edit journals during a download. The current download finishes with the list it started
 with. Article Radar saves OpenAlex IDs and look-back days only for journals whose entries are

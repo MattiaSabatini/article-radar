@@ -186,6 +186,7 @@
     #similar .heading, .related { padding: 10px 12px; }
   }
 </style>
+<link rel="stylesheet" href="/static/source-merge.css">
 </head>
 <body>
 <header>
@@ -523,6 +524,18 @@
   <div id="similarResults" aria-live="polite"></div>
 </dialog>
 
+<dialog id="sourceReview" aria-labelledby="reviewTitle" aria-describedby="reviewHelp">
+  <form method="dialog">
+    <h2 id="reviewTitle">Choose which changes to keep</h2>
+    <p id="reviewHelp">These journals changed in both places. Choose one version for each. All other changes will be combined automatically.</p>
+    <div class="sources"></div>
+    <footer>
+      <button type="button" value="cancel">Cancel</button>
+      <button type="submit" value="save">Save choices</button>
+    </footer>
+  </form>
+</dialog>
+<script src="/static/source-merge.js"></script>
 <script>
 let view = "new";
 // Each tab starts with best match first, except Read later, which starts with recent saves.
@@ -1337,7 +1350,7 @@ async function requestDownload(url, data) {
   const notice = $("downloadNotice");
   notice.textContent = "";
   try {
-    const result = await api(url, data);
+    const result = data.settings?.journals ? await saveSources(url, data, "journals") : await api(url, data);
     if (result.started) return result;
     notice.textContent = result.error || "The download did not start. Please try again.";
   } catch {
@@ -1366,7 +1379,7 @@ function showSaveNotice(message, error = false) {
 async function saveSettings(url, data) {
   let result;
   try {
-    result = await api(url, data);
+    result = data.journals ? await saveSources(url, data, "journals") : await api(url, data);
   } catch {
     result = {error: "Could not confirm the save. Check the connection and try again."};
   }
@@ -1395,7 +1408,10 @@ async function save(quiet, backfillMonths = null) {
   const settings = settingsDraft(), sent = JSON.stringify(settings);
   const sentJournals = JSON.stringify(cfg.journals);
   // An unchanged list may be older than edits from another tab or device.
-  if (sentJournals !== savedJournals) settings.journals = cfg.journals;
+  if (sentJournals !== savedJournals) {
+    settings.journals = JSON.parse(sentJournals);
+    settings.journals_base = JSON.parse(savedJournals);
+  }
   const backfill = backfillMonths !== null;
   showSaveNotice(backfill ? "" : "Saving…");
   const result = backfill

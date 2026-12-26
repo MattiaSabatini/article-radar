@@ -6,6 +6,7 @@ const vm = require("node:vm");
 const html = fs.readFileSync(path.join(__dirname, "../templates/index.html"), "utf8");
 const section = (start, end) => html.slice(html.indexOf(start), html.indexOf(end, html.indexOf(start)));
 const script = [
+  fs.readFileSync(path.join(__dirname, "../static/source-merge.js"), "utf8"),
   section('let view = "new";', "/* ---------- paper cards"),
   section("async function requestDownload(", '$("tgDetect").onclick'),
   section('async function loadSchedule()', '$("jq").onkeydown'),
@@ -39,6 +40,11 @@ async function openPage() {
       const data = JSON.parse(options.body);
       page.sent = backfill ? data.settings : data;
       if (page.fail) return {json: () => ({error: "Try again"})};
+      if (page.conflict) {
+        const plan = page.conflict;
+        page.conflict = null;
+        return {json: () => ({error: "Conflict", source_merge: plan})};
+      }
       if ("journals" in page.sent) rows = copy(page.sent.journals);
       const settings = {journals: copy(rows)};
       return {json: () => backfill ? {started: true, settings} : settings};
@@ -108,7 +114,34 @@ async function testDraftChanges() {
   assert.equal(page.sent.new_days, "8");
 }
 
+async function testReview() {
+  const phone = await openPage();
+  const original = copy(rows);
+  const added = {name: "New", id: "S9", enabled: true};
+  phone.toggle();
+  rows = [added]; // the first journal was removed on another device
+  const plan = {current: copy(rows), rows: [added, {conflict: true, saved: [], mine: [{...original[0], enabled: false}]}]};
+  phone.conflict = plan;
+  phone.reviewSources = async () => null;
+  assert.equal(await phone.save(false), false);
+  assert.deepEqual(phone.sent.journals_base, original);
+  assert.deepEqual(rows, [added]);
+  assert.equal(phone.list()[0].children[0].checked, false);
+  assert.match(phone.field("saveNotice").textContent, /canceled/);
+  phone.conflict = plan;
+  phone.reviewSources = async (conflict, backfill) => {
+    assert(backfill);
+    return [conflict.rows[0], ...conflict.rows[1].mine];
+  };
+  assert(await phone.save(true, 3));
+  assert.deepEqual(phone.sent.journals_base, [added]);
+  assert.deepEqual(rows, [added, {...original[0], enabled: false}]);
+  assert.equal(phone.list().length, 2);
+  rows = original;
+}
+
 async function test() {
+  await testReview();
   await testDraftChanges();
   const pc = await openPage(), phone = await openPage();
   pc.showFound([{name: "Second", id: "S2"}]);

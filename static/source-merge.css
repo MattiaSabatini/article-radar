@@ -1,0 +1,25 @@
+#sourceReview {
+  --choice: var(--accent, var(--acc));
+  background: var(--card); color: var(--text, var(--fg));
+  width: min(590px, 94vw); max-height: 88vh; max-height: 88dvh;
+  padding: 0; border-radius: 14px; border: 1px solid var(--line);
+  box-shadow: 0 15px 70px rgb(0 0 0 / 20%);
+}
+#sourceReview::backdrop { background: rgb(10 18 35 / 45%); }
+#sourceReview form { display: flex; flex-direction: column; max-height: inherit; margin: 0; }
+#sourceReview h2 { font-size: 19px; margin: 18px 20px 4px; }
+#sourceReview p { margin: 0 20px 14px; color: var(--muted, var(--mut)); }
+#sourceReview .sources { overflow-y: auto; overscroll-behavior: contain; padding: 0 20px 4px; }
+#sourceReview fieldset { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
+#sourceReview legend { padding: 0; font-weight: 650; max-width: 100%; overflow-wrap: anywhere; }
+#sourceReview label {
+  display: flex; gap: 10px; align-items: flex-start; font-size: 14px; color: inherit;
+  padding: 10px; margin: 7px 0 0; cursor: pointer; border: 1px solid var(--line);
+  border-radius: 9px; white-space: pre-line; overflow-wrap: anywhere;
+}
+#sourceReview label:has(input:checked) { border-color: var(--choice); background: var(--tag); }
+#sourceReview input { width: auto; margin: 4px 0 0; accent-color: var(--choice); flex: none; }
+#sourceReview strong { display: block; }
+#sourceReview footer { display: flex; gap: 10px; justify-content: flex-end; padding: 12px 20px; border-top: 1px solid var(--line); }
+#sourceReview button { font: inherit; padding: 7px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: inherit; cursor: pointer; }
+#sourceReview button[type=submit] { color: white; background: #2857bd; border-color: #2857bd; }
