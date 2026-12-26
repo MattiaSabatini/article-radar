@@ -34,6 +34,7 @@ import pipeline
 import radar_server
 import rank
 import scheduler
+import settings_sync
 import task_permissions
 import shortcut
 import source_merge
@@ -1119,6 +1120,9 @@ def schedule_task():
             previous = load_config(create=False)["auto_fetch_time"]
             value = previous
             if action == "remove":
+                if "previous" in data and str(data["previous"]) != str(previous):
+                    return jsonify(error="The schedule changed on another device. Check the new schedule before removing it.",
+                                   schedule_changed=True), 409
                 message = scheduler.remove_task()
                 installed = False
             else:
@@ -1127,7 +1131,8 @@ def schedule_task():
                     return jsonify(error="Choose a time in HH:MM format."), 400
                 value = f"{value[0]:02d}:{value[1]:02d}"
                 if "previous" in data and str(data["previous"]) != str(previous) and value != previous:
-                    return jsonify(error="The schedule changed on another device. Reload before changing it again."), 409
+                    return jsonify(error="The schedule changed on another device. Review your edit in Settings.",
+                                   schedule_changed=True), 409
                 installed = action == "install" or scheduler.task_installed()
                 if installed:
                     message = scheduler.install_task(value)
@@ -1359,6 +1364,11 @@ def settings_changes(data, *, setup=False):
     return changes
 
 
+@app.errorhandler(settings_sync.SettingsConflict)
+def settings_conflict(error):
+    return jsonify(started=False, error=str(error), settings_conflicts=error.keys), 409
+
+
 @app.errorhandler(source_merge.SourceConflict)
 def source_conflict(error):
     return jsonify(started=False, error=str(error), source_merge=error.plan), 409
@@ -1379,7 +1389,9 @@ def set_config():
 
 def _apply_settings(data, changes):
     with config_file.lock:
-        cfg = {**load_config(create=False), **changes}
+        cfg = load_config(create=False)
+        settings_sync.check_edits(data.get("settings_base"), cfg, changes)
+        cfg.update(changes)
         legacy = cfg.pop("journals", None)
         rows = data.get("journals")
         if rows is None and not journallist.FILE.exists():

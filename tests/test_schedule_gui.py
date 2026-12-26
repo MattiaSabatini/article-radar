@@ -80,7 +80,12 @@ class ScheduleGuiTests(unittest.TestCase):
         self.assertEqual(app.load_config()[self.key], self.after)
         self.run.return_value = 5
         self.assertEqual(self.post("install").status_code, 200)
-        self.assertEqual(self.post("remove").status_code, 200)
+        stale = self.post("remove")
+        self.assertEqual(stale.status_code, 409)
+        self.assertTrue(stale.json["schedule_changed"])
+        self.assertEqual(self.prompt.call_count, 1)
+        removed = self.client.post("/api/schedule/task", json={"action": "remove", "previous": self.after})
+        self.assertEqual(removed.status_code, 200)
         self.assertEqual(self.prompt.call_count, 2)
         self.assertIn("Unregister-ScheduledTask", self.prompt.call_args.args[0])
         self.assertEqual(app.load_config()[self.key], self.after)

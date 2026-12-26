@@ -13,6 +13,23 @@ import journallist
 
 
 class SettingsTests(unittest.TestCase):
+    def test_conflicting_setting_does_not_save_other_fields(self):
+        app.save_config({**app.DEFAULT_CONFIG, "new_days": 7, "hide_below_score": 8})
+        draft = {"new_days": "10", "hide_below_score": "12",
+                 "settings_base": {"new_days": 5, "hide_below_score": 8}}
+        response = self.client.post("/api/config", json=draft)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json["settings_conflicts"], ["new_days"])
+        self.assertEqual(app.load_config()["hide_below_score"], 8)
+        draft["settings_base"]["new_days"] = 7
+        self.assertEqual(self.client.post("/api/config", json=draft).status_code, 200)
+        self.assertEqual(app.load_config()["new_days"], 10)
+        # Two browsers choosing the same value do not conflict.
+        self.assertEqual(self.client.post("/api/config", json=draft).status_code, 200)
+        other = {"fetch_on_start": False, "settings_base": {"fetch_on_start": True}}
+        self.assertEqual(self.client.post("/api/config", json=other).status_code, 200)
+        self.assertEqual(app.load_config()["new_days"], 10)
+
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
@@ -30,6 +47,16 @@ class SettingsTests(unittest.TestCase):
         self.journal = {"name": "Física, A", "id": "S123", "days": 12, "enabled": False}
         self.changes = {"categories": ["math.AG"], "auto_fetch_time": "09:30",
                         "digest_top_n": 8, "journals": [self.journal]}
+
+    def test_backfill_rechecks_settings_and_does_not_expose_secrets(self):
+        app.save_config({**app.DEFAULT_CONFIG, "smtp_password": "current-secret"})
+        settings = {"smtp_password": "draft-secret", "settings_base": {"smtp_password": "previous-secret"}}
+        response = self.client.post("/api/backfill", json={"settings": settings})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json["settings_conflicts"], ["smtp_password"])
+        self.assertNotIn(b"secret", response.data)
+        self.job.assert_not_called()
+        self.assertEqual(app.load_config()["smtp_password"], "current-secret")
 
     def test_settings_round_trip_and_standalone_csv_write(self):
         self.assertEqual(app.load_config(), app.DEFAULT_CONFIG)
