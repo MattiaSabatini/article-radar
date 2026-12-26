@@ -47,7 +47,7 @@ DEFAULT_CONFIG = {
     # on by default, it starts as soon as an email or a Telegram chat is set up
     "digest_enabled": True,
     "digest_every_days": 1,       # one digest every N days
-    "digest_top_n": 5,            # the N papers with the best match score
+    "digest_top_n": 5,            # up to N papers (4 by match + 1 by similarity with the default size)
     "digest_min_score": 0,        # ...and only those with a match of at least this (0-100); 0 = no minimum
     "email_enabled": True, "telegram_enabled": True,  # a channel can be switched off and keep its settings
     "email_to": "",

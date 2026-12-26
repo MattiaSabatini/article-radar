@@ -293,16 +293,17 @@
 
     <h3>Digest by email and Telegram</h3>
     <label>
-      Sends the papers with the best match score, like the Scholar Inbox digest, right after the daily automatic
-      fetch (so it needs the daily task above), once every N days. Papers you voted on, and papers already sent
-      in a previous digest, are left out. Use email, Telegram or both.
+      The digest runs after the automatic fetch and needs the daily task above. Once the classifier is active,
+      a five-paper digest includes the four best matches and the remaining paper most similar to your seeds and
+      likes. For any size above one, the last slot works this way when there are more candidates than slots.
+      All picks respect your minimum match. Voted and previously sent papers are left out.
     </label>
     <div class="row">
       <label style="display:flex;gap:6px;align-items:center;margin:0">
         <input type="checkbox" id="digEnabled"> Send the digest every
       </label>
       <input id="digEvery" type="number" min="1" max="365" style="width:70px">
-      <span class="meta">days, the best</span>
+      <span class="meta">days, up to</span>
       <input id="digTop" type="number" min="1" max="100" style="width:70px">
       <span class="meta">papers, with a match of at least</span>
       <input id="digMin" type="number" min="0" max="100" style="width:70px">

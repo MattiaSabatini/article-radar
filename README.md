@@ -71,9 +71,16 @@ When you close the browser window the app quits by itself (a download in progres
 | OpenAlex API key | optional and free (openalex.org/settings/api): 10 times more journal requests per day | |
 
 ### Digest by Telegram or email
-The digest lists the papers with the best match, like the Scholar Inbox digest: score, source and date, title as a
-link, authors. It is sent right after the daily automatic fetch, once every N days. Papers you voted on, seeds and
-papers already sent are left out. With a **minimum match** above 0 a quiet day sends nothing.
+The digest is sent after the daily automatic fetch, once every N days. It shows the match score, source, date,
+linked title and authors. Papers you voted on, seeds, papers moved to Unvoted by hand and previously sent papers
+are left out. Your low-match filter and **minimum match** apply to every pick.
+
+**Four matches and one similar paper.** Once the classifier is active, the default five-paper digest keeps the
+four best matches. The last slot goes to the remaining eligible paper most similar to your seeds and liked papers.
+It is marked **Similar to your favorites** in email and Telegram. Its displayed number is still the classifier's
+match score. This changes only the digest. For other sizes above one, the same rule applies to the last slot.
+Before the classifier is active, for a single paper, or when all eligible papers fit, the usual match order applies.
+
 - **Telegram:** create a bot with @BotFather, paste its token, write any message to the bot, press *Detect chat id*.
 - **Email:** your provider's SMTP server (for Gmail: `smtp.gmail.com`, 587, STARTTLS, with an "app password").
 - **Send a test digest now** tries your settings. Untick a channel to pause it and keep its settings.

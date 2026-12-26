@@ -45,9 +45,21 @@ def hide_below(cfg: dict) -> int:
 
 def score_all() -> tuple[dict[str, float], str]:
     """Returns ({id: score 0-100}, mode)."""
+    scores, mode, _ = _score_all(include_similarity=False)
+    return scores, mode
+
+
+def digest_scores() -> tuple[dict[str, float], dict[str, float]]:
+    """Return normal match scores and, only in classifier mode, similarity to the positives."""
+    scores, _, similarities = _score_all(include_similarity=True)
+    return scores, similarities
+
+
+def _score_all(*, include_similarity: bool) -> tuple[dict[str, float], str, dict[str, float]]:
+    """Use one set of embeddings, votes and seeds for both rankings."""
     ids, X = load_embeddings()
     if not ids:
-        return {}, "empty"
+        return {}, "empty", {}
 
     with db() as c:
         votes = {r["paper_id"]: r["label"] for r in c.execute("SELECT paper_id, label FROM votes")}
@@ -62,4 +74,9 @@ def score_all() -> tuple[dict[str, float], str]:
     neg = [index[p] for p in neg_ids if p in index]
 
     s, mode = score(X, pos, neg)
-    return {pid: float(s[i]) for pid, i in index.items()}, mode
+    similarities = {}
+    if include_similarity and mode == "classifier":
+        # With no negatives, score() uses the same positive profile as at first start.
+        sim, _ = score(X, pos, [])
+        similarities = {pid: float(sim[i]) for pid, i in index.items()}
+    return {pid: float(s[i]) for pid, i in index.items()}, mode, similarities

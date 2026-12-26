@@ -1,9 +1,9 @@
 """Digest of the best-ranked new papers, sent by email and/or Telegram (modelled on the Scholar Inbox digest).
 
 It is sent right after the daily automatic fetch (fetch_now.py, run by the Windows task), but only when
-the chosen number of days has passed since the last one. The papers are the top N by match score among
-the ones you have not voted on and that were not already in a previous digest, and only those whose
-match score is at least "digest_min_score" (so a quiet day does not send papers that barely match).
+the chosen number of days has passed since the last one. Once the classifier is active, the last slot
+goes to the remaining paper most similar to your seeds and likes. All slots use the same eligibility
+filters and minimum match score.
 """
 from __future__ import annotations
 
@@ -53,12 +53,21 @@ def min_score(cfg: dict) -> int:
     return max(0, min(100, int(cfg.get("digest_min_score") or 0)))
 
 
+def _select(good: list[dict], similarities: dict[str, float], limit: int) -> list[dict]:
+    """Keep the first N-1 matches and choose the last from the rest of the eligible list."""
+    if not similarities or limit == 1 or len(good) <= limit:
+        return good[:limit]
+    top = good[:limit - 1]
+    extra = max(good[limit - 1:], key=lambda p: (similarities.get(p["id"], -1), p["published"]))
+    return top + [{**extra, "similarity_pick": True}]
+
+
 def pick_papers(cfg: dict, now: datetime | None = None, include_sent: bool = False) -> tuple[list[dict], int]:
-    """(top N papers by score with a score of at least digest_min_score, how many candidates there were)."""
+    """Return up to N recommendations and the candidate count before the digest minimum."""
     now = now or datetime.now(timezone.utc)
     every = max(1, int(cfg["digest_every_days"]))
     iso = lambda days: (now - timedelta(days=days)).isoformat()
-    scores, _ = rank.score_all()
+    scores, similarities = rank.digest_scores()
     skip_sent = "" if include_sent else "AND d.paper_id IS NULL"
     with db.db() as c:
         rows = c.execute(
@@ -76,8 +85,9 @@ def pick_papers(cfg: dict, now: datetime | None = None, include_sent: bool = Fal
     low = rank.hide_below(cfg)  # what is hidden in the app is never sent either
     items = [{**dict(r), "score": int(round(scores.get(r["id"], 0.0)))} for r in rows if scores.get(r["id"], 0.0) >= low]
     items.sort(key=lambda p: (p["score"], p["published"]), reverse=True)
-    good = [p for p in items if p["score"] >= min_score(cfg)]
-    return good[: max(1, int(cfg["digest_top_n"]))], len(items)
+    minimum = min_score(cfg)
+    good = [p for p in items if p["score"] >= minimum]
+    return _select(good, similarities, max(1, int(cfg["digest_top_n"]))), len(items)
 
 
 def mark_sent(papers: list[dict], today: date | None = None) -> None:
@@ -97,9 +107,10 @@ def short_authors(authors: str) -> str:
 
 
 def source_label(p: dict) -> str:
-    """"arXiv 2026 (October 8)" or "Physical Review A 2026 (October 8)"."""
+    """Source and date, plus the reason for the last pick when selected by similarity."""
     d = date.fromisoformat(p["published"][:10])
-    return f"{p.get('journal') or 'arXiv'} {d.year} ({MONTHS[d.month - 1]} {d.day})"
+    label = f"{p.get('journal') or 'arXiv'} {d.year} ({MONTHS[d.month - 1]} {d.day})"
+    return label + " · Similar to your favorites" if p.get("similarity_pick") else label
 
 
 GREETING = "Hello,"
