@@ -226,6 +226,8 @@ Running `backup_data.bat` on Windows or `python csv_export.py` on Linux exports 
 latest edits and shows a reminder beside **Save settings**. Press it again to save those edits.
 A **Backfill** already started uses the settings submitted when you clicked it.
 
+Opening **Settings** refreshes the journal list unless you have unsaved journal edits.
+It keeps other fields as you left them and does not start a download.
 Article Radar sends the journal list only if you changed it on this page.
 When two devices edit the list, **Save settings** and **Backfill** combine independent edits.
 For example, one device can add a journal while the other disables a different one. If both

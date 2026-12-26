@@ -638,9 +638,15 @@ function summaryText(i) {
 }
 
 let infoSeq = 0;
-async function loadInfo() {
-  const mine = ++infoSeq;
-  const i = await api("/api/info");
+async function loadInfo(reloadJournals = false) {
+  const mine = ++infoSeq, baseline = savedJournals;
+  let i;
+  try {
+    i = await api("/api/info");
+  } catch {
+    if (mine === infoSeq && reloadJournals) banner("Could not refresh journals. Reopen Settings to retry.", true);
+    return;
+  }
   if (mine !== infoSeq) return;
   if (i.error) { banner(i.error, true); return; }
   window.firstUse = !i.seeds && !i.liked;  // nothing to learn from yet: show how to start
@@ -659,8 +665,12 @@ async function loadInfo() {
   $("info").textContent = summaryText(i);
   $("info").title = "papers = all other stored papers, not counting the seeds";
   $("jfile").value = i.journals_file;
-  if (!cfg) {  // only the first time: later the list may hold edits you have not saved yet
+  if (!cfg) {
     cfg = i.config;
+    setJournalList(i.journals);
+  } else if (reloadJournals && baseline === savedJournals && JSON.stringify(cfg.journals) === savedJournals
+             && JSON.stringify(i.journals) !== savedJournals) {
+    // Keep edits and saves made while the latest list was in flight.
     setJournalList(i.journals);
   }
   if (!window.autoShown) {  // only once: later it may hold edits you have not saved yet
@@ -1289,7 +1299,7 @@ function showView(name) {
   if (settings) { ++loadSeq; $("more").style.display = "none"; }
   ["sort", "jfilter", "q", "count"].forEach((id) => { $(id).hidden = settings; });
   banner("", false);
-  if (settings) { loadSchedule(); loadInfo(); loadPhone(); loadDesktop(); loadBackups(); } else load();
+  if (settings) { loadSchedule(); loadInfo(true); loadPhone(); loadDesktop(); loadBackups(); } else load();
 }
 
 async function loadBackups() {

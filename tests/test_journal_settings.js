@@ -8,6 +8,7 @@ const section = (start, end) => html.slice(html.indexOf(start), html.indexOf(end
 const script = [
   fs.readFileSync(path.join(__dirname, "../static/source-merge.js"), "utf8"),
   section('let view = "new";', "/* ---------- paper cards"),
+  section("function showView(name)", "async function loadBackups()"),
   section("async function requestDownload(", '$("tgDetect").onclick'),
   section('async function loadSchedule()', '$("jq").onkeydown'),
 ].join("\n");
@@ -29,11 +30,15 @@ async function openPage() {
     return elements.get(id);
   }
   const page = vm.createContext({
-    document: {getElementById, createElement: element},
-    window: {}, load() {}, startPolling() {},
+    document: {getElementById, createElement: element, querySelectorAll: () => []},
+    window: {}, load() {}, startPolling() {}, loadSeq: 0, clearTimeout,
+    loadPhone() {}, loadDesktop() {}, loadBackups() {},
     async fetch(url, options) {
       if (url === "/api/info") {
-        return {json: () => ({config: {categories: []}, journals: copy(rows), journal_names: []})};
+        const journals = copy(rows);
+        if (page.offline) throw new Error("offline");
+        if (page.pause) await page.pause;
+        return {json: () => ({config: {categories: []}, journals, journal_names: []})};
       }
       const backfill = url === "/api/backfill";
       assert(backfill || url === "/api/config");
@@ -51,6 +56,7 @@ async function openPage() {
     },
   });
   vm.runInContext(script, page);
+  page.loadSchedule = () => {};
   await page.loadInfo();
   page.field = getElementById;
   page.list = () => getElementById("jlist").children;
@@ -60,6 +66,44 @@ async function openPage() {
     checkbox.onchange();
   };
   return page;
+}
+
+async function testOpenSettings() {
+  const phone = await openPage(), original = copy(rows);
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  phone.field("newDays").value = "4";
+  rows.push({name: "New", id: "S2", enabled: true});
+  phone.showView("settings");
+  await tick();
+  assert.equal(phone.list().length, 2);
+  assert.equal(phone.field("newDays").value, "4");
+  assert.equal(phone.sent, undefined);
+  rows = [];
+  phone.toggle();
+  phone.showView("settings");
+  await tick();
+  assert.equal(phone.list()[0].children[0].checked, false);
+  phone.toggle();
+  let release;
+  phone.pause = new Promise(resolve => { release = resolve; });
+  phone.showView("settings");
+  phone.toggle();
+  release();
+  await tick();
+  assert.equal(phone.list()[0].children[0].checked, false);
+  phone.toggle();
+  phone.offline = true;
+  phone.showView("settings");
+  await tick();
+  assert.equal(phone.list().length, 2);
+  assert.match(phone.field("banner").textContent, /retry/);
+  phone.offline = false;
+  phone.showView("settings");
+  await tick();
+  assert.equal(phone.list().length, 0);
+  assert(await phone.save(false));
+  assert(!("journals" in phone.sent));
+  rows = original;
 }
 
 async function testDraftChanges() {
@@ -141,6 +185,7 @@ async function testReview() {
 }
 
 async function test() {
+  await testOpenSettings();
   await testReview();
   await testDraftChanges();
   const pc = await openPage(), phone = await openPage();
