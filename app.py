@@ -73,6 +73,7 @@ _snapshots_lock = threading.Lock()
 app = Flask(__name__)
 status = {"running": False, "message": "", "error": None, "progress": None, "step": ""}
 status_lock = threading.Lock()
+DOWNLOAD_BUSY = "Another download is running. Please try again when it finishes."
 
 
 def load_config(*, create=True) -> dict:
@@ -116,23 +117,32 @@ def say(msg: str) -> None:
     status["message"] = msg
 
 
-def start_job(fn) -> bool:
-    """Reserve the download before accepting work, including seeds and backfill."""
+def _reserve_download(lease: ExitStack) -> bool:
+    """Reserve the download before changing any settings or accepting a job."""
     with status_lock:
         if status["running"]:
             return False
-        # Acquire before returning to the UI. The worker keeps the same open handle.
-        lease = ExitStack()
         try:
             if not lease.enter_context(scheduler.download_lock()):
-                lease.close()
-                status.update(error=None, message="Another download is running. Please try again when it finishes.",
-                              progress=None, step="")
+                status.update(error=None, message=DOWNLOAD_BUSY, progress=None, step="")
                 return False
         except OSError as exc:
             status.update(error=f"Cannot lock the download ({type(exc).__name__}). Check the data folder.",
                           message="", progress=None, step="")
             return False
+        return True
+
+
+def start_job(fn, *, reservation=None) -> bool:
+    """Transfer the open lock to the worker without leaving a gap after setup or backfill settings."""
+    if reservation is None:
+        with ExitStack() as pending:
+            if not _reserve_download(pending):
+                return False
+            lease = pending.pop_all()
+    else:
+        lease = reservation.pop_all()
+    with status_lock:
         status.update(running=True, error=None, message="Starting…", progress=None, step="")
 
     def runner():
@@ -150,9 +160,14 @@ def start_job(fn) -> bool:
     except BaseException:
         lease.close()
         with status_lock:
-            status["running"] = False
+            status.update(running=False, message="", error="Could not start the download. Please try again.")
         raise
     return True
+
+
+def download_error():
+    error = status.get("error")
+    return jsonify(started=False, error=error or DOWNLOAD_BUSY), 500 if error else 409
 
 
 def embed_progress(d: int, t: int) -> None:
@@ -554,6 +569,13 @@ def setup():
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
     ids = fetch.parse_ids(data.get("seeds", ""))
+    with ExitStack() as reservation:
+        if not _reserve_download(reservation):
+            return download_error()
+        return _finish_setup(data, changes, ids, reservation)
+
+
+def _finish_setup(data, changes, ids, reservation):
     try:
         with config_file.lock:
             cfg = {**load_config(create=False), **changes}
@@ -574,12 +596,14 @@ def setup():
             notes.append("icon added to the desktop")
         except Exception as e:
             notes.append(f"the desktop icon could not be made ({e})")
-    started = start_job(lambda: (job_seed(ids) if ids else None, run_update_locked()))
-    if not started:
-        notes.append(status["error"] or "Another download is running. Retry Fetch new when it finishes.")
+
+    def first_download():
         if ids:
-            notes.append("Add the seeds in Settings when the download finishes.")
-    return jsonify(message="; ".join(notes), seeds=len(ids) if started else 0)
+            job_seed(ids)
+        run_update_locked()
+
+    start_job(first_download, reservation=reservation)
+    return jsonify(started=True, message="; ".join(notes), seeds=len(ids))
 
 
 @app.route("/api/phone/status")
@@ -944,13 +968,36 @@ def later():
 
 @app.route("/api/update", methods=["POST"])
 def update():
-    return jsonify(started=start_job(run_update_locked))
+    if not start_job(run_update_locked):
+        return download_error()
+    return jsonify(started=True)
 
 
 @app.route("/api/backfill", methods=["POST"])
 def backfill():
-    months = min(36, max(1, int(request.get_json().get("months", 3))))
-    return jsonify(started=start_job(lambda: job_backfill(months)))
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(started=False, error="Choose a backfill period."), 400
+    try:
+        months = min(36, max(1, int(data.get("months", 3))))
+    except (TypeError, ValueError, OverflowError):
+        return jsonify(started=False, error="Choose a backfill period."), 400
+    with ExitStack() as reservation:
+        if not _reserve_download(reservation):
+            return download_error()
+        # Older clients send only the number of months. New clients save and start in one request.
+        result = {}
+        if "settings" in data:
+            try:
+                changes = settings_changes(data["settings"])
+            except ValueError as exc:
+                return jsonify(started=False, error=str(exc)), 400
+            try:
+                result["settings"] = _apply_settings(data["settings"], changes)
+            except (OSError, ValueError, csv.Error):
+                return settings_error()
+        start_job(lambda: job_backfill(months), reservation=reservation)
+        return jsonify(started=True, **result)
 
 
 @app.route("/api/seed", methods=["POST"])
@@ -959,7 +1006,7 @@ def seed():
     if not ids:
         return jsonify(started=False, error="No arXiv ID recognized"), 400
     if not start_job(lambda: job_seed(ids)):
-        return jsonify(started=False, error=status["error"] or "Another download is running. Try again later."), 409
+        return download_error()
     return jsonify(started=True, count=len(ids))
 
 
@@ -1139,7 +1186,7 @@ def backups():
         if data.get("confirm") is not True:
             return jsonify(error="Confirm the restore first."), 400
         # Hold both locks for the entire restore, including the journal list.
-        with status_lock, scheduler.download_lock() as download, scheduler.abstracts_lock() as abstracts:
+        with scheduler.download_lock() as download, scheduler.abstracts_lock() as abstracts:
             if status["running"] or not download or not abstracts:
                 return jsonify(error="Wait for the current download to finish, then try again."), 409
             result = local_backup.restore(data.get("name"))
@@ -1231,20 +1278,24 @@ def set_config():
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
     try:
-        with config_file.lock:
-            cfg = {**load_config(create=False), **changes}
-            legacy = cfg.pop("journals", None)
-            rows = data.get("journals")
-            if rows is None and not journallist.FILE.exists():
-                rows = legacy or DEFAULT_JOURNALS  # migrate as part of this save
-            if rows is None:
-                saved = journallist.read()
-                save_config(cfg)
-            else:
-                saved = save_config(cfg, rows)
-            return jsonify({**cfg, "journals": saved})
+        return jsonify(_apply_settings(data, changes))
     except (OSError, ValueError, csv.Error):
         return settings_error()
+
+
+def _apply_settings(data, changes):
+    with config_file.lock:
+        cfg = {**load_config(create=False), **changes}
+        legacy = cfg.pop("journals", None)
+        rows = data.get("journals")
+        if rows is None and not journallist.FILE.exists():
+            rows = legacy or DEFAULT_JOURNALS  # migrate as part of this save
+        if rows is None:
+            saved = journallist.read()
+            save_config(cfg)
+        else:
+            saved = save_config(cfg, rows)
+        return {**cfg, "journals": saved}
 
 
 def check_backup() -> None:

@@ -11,6 +11,7 @@ from unittest.mock import patch
 import app
 import db
 import fetch_now
+import journallist
 import pipeline
 import scheduler
 
@@ -21,6 +22,9 @@ class DownloadJobTests(unittest.TestCase):
         self.addCleanup(stack.close)
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         stack.enter_context(patch.object(db, "DB_PATH", root / "papers.db"))
+        self.config = root / "config.json"
+        stack.enter_context(patch.object(app, "CONFIG_PATH", self.config))
+        stack.enter_context(patch.object(journallist, "FILE", root / "journals.csv"))
         stack.enter_context(patch.object(app, "status", dict(running=False, message="", error=None)))
         stack.enter_context(patch.object(app, "load_config", return_value=dict(app.DEFAULT_CONFIG, setup_done=True)))
         stack.enter_context(patch.object(sys, "argv", ["fetch_now.py"]))
@@ -59,7 +63,10 @@ class DownloadJobTests(unittest.TestCase):
             self.backup.assert_not_called()
             self.send.assert_not_called()
             self.fill.assert_not_called()
-            self.assertFalse(self.client.post("/api/update", json={}).get_json()["started"])
+            response = self.client.post("/api/update", json={})
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.get_json(), {"started": False, "error": app.DOWNLOAD_BUSY})
+            self.assertTrue(app.status["running"])
         finally:
             finish.set()
             self.wait_done()
@@ -75,13 +82,89 @@ class DownloadJobTests(unittest.TestCase):
             self.assertFalse(app.job_update(automatic=True))
             self.assertFalse(app.start_up(app.load_config()))
             for url, data in [("update", {}), ("backfill", {"months": 1}), ("seed", {"text": "2601.01234"})]:
-                result = self.client.post("/api/" + url, json=data).get_json()
-                self.assertFalse(result["started"])
-                if url == "seed":
-                    self.assertIn("error", result)
+                response = self.client.post("/api/" + url, json=data)
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.get_json(), {"started": False, "error": app.DOWNLOAD_BUSY})
         self.update.assert_not_called()
         self.assertFalse(app.status["running"])
         self.assertIn("Another download", app.status["message"])
+
+    def test_setup_retry_keeps_one_reservation_from_save_through_seeds_and_fetch(self):
+        body = {"categories": "quant-ph", "seeds": "2601.01234", "daily": True, "desktop": True}
+        events = []
+
+        def check_lock(stage):
+            with scheduler.download_lock() as acquired:
+                events.append((stage, acquired))
+
+        save = app.save_config
+
+        def save_settings(cfg):
+            check_lock("save")
+            save(cfg)
+
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(app, "save_config", side_effect=save_settings))
+            stack.enter_context(patch.object(scheduler, "task_installed", return_value=False))
+            task = stack.enter_context(patch.object(scheduler, "install_task", side_effect=lambda t: check_lock("task")))
+            icon = stack.enter_context(patch.object(app.shortcut, "create", side_effect=lambda: check_lock("icon")))
+            seeds = stack.enter_context(patch.object(app, "job_seed", side_effect=lambda ids: check_lock("seeds")))
+            self.update.side_effect = lambda automatic: check_lock("fetch")
+            with scheduler.download_lock() as acquired:
+                self.assertTrue(acquired)
+                response = self.client.post("/api/setup", json=body)
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.get_json(), {"started": False, "error": app.DOWNLOAD_BUSY})
+                self.assertFalse(self.config.exists())
+                self.assertEqual(events, [])
+                self.assertFalse(app.status["running"])
+            self.assertEqual(events, [])  # No automatic retry.
+            response = self.client.post("/api/setup", json=body)
+            self.assertTrue(response.get_json()["started"])
+            self.assertEqual(response.get_json()["seeds"], 1)
+            self.wait_done()
+            task.assert_called_once()
+            icon.assert_called_once()
+            seeds.assert_called_once_with(["2601.01234"])
+            self.update.assert_called_once_with(False)
+            self.assertEqual(events, [(s, False) for s in ("save", "task", "icon", "seeds", "fetch")])
+            self.assertTrue(app.config_file.read(self.config)["setup_done"])
+        with scheduler.download_lock() as acquired:
+            self.assertTrue(acquired)
+
+    def test_busy_backfill_leaves_settings_untouched_until_retry(self):
+        settings = {"categories": ["math.AG"], "journals": [{"name": "Example", "id": "S123"}]}
+        body = {"months": 6, "settings": settings}
+        with patch.object(app, "job_backfill") as backfill:
+            with scheduler.download_lock():
+                response = self.client.post("/api/backfill", json=body)
+                self.assertEqual(response.status_code, 409)
+                self.assertFalse(self.config.exists())
+                self.assertFalse(journallist.FILE.exists())
+                backfill.assert_not_called()
+            with patch.object(app, "save_config", side_effect=PermissionError()):
+                self.assertEqual(self.client.post("/api/backfill", json=body).status_code, 500)
+            backfill.assert_not_called()
+            response = self.client.post("/api/backfill", json=body).get_json()
+            self.assertTrue(response["started"])
+            self.wait_done()
+            backfill.assert_called_once_with(6)
+            self.assertEqual(response["settings"]["categories"], ["math.AG"])
+            self.assertEqual(journallist.read()[0]["id"], "S123")
+            # A browser with the previous page open still posts only the month count.
+            self.assertTrue(self.client.post("/api/backfill", json={"months": 3}).get_json()["started"])
+            self.wait_done()
+            backfill.assert_called_with(3)
+
+    def test_busy_downloader_does_not_block_reading_or_feedback(self):
+        db.init()
+        with db.db() as c:
+            c.execute("INSERT INTO papers(id,title) VALUES('a','Sample')")
+        with scheduler.download_lock(), patch.object(app.rank, "score_all", return_value=({}, "no seeds")):
+            response = self.client.get("/api/papers?view=archive&q=Sample").get_json()
+            self.assertEqual([paper["id"] for paper in response["papers"]], ["a"])
+            self.assertTrue(self.client.post("/api/vote", json={"id": "a", "label": 1}).get_json()["ok"])
+            self.assertTrue(self.client.post("/api/bookmark", json={"id": "a", "saved": True}).get_json()["saved"])
 
     def test_scheduled_job_holds_lock_through_digest_then_releases_it(self):
         events = []
@@ -144,6 +227,10 @@ class DownloadJobTests(unittest.TestCase):
         (db.DB_PATH.parent / "download.lock").mkdir()
         self.assertFalse(app.start_job(app.run_update_locked))
         self.assertIn("Cannot lock", app.status["error"])
+        result = self.client.post("/api/setup", json={"seeds": "2601.01234"})
+        self.assertEqual(result.status_code, 500)
+        self.assertIn("Cannot lock", result.get_json()["error"])
+        self.assertFalse(self.config.exists())
         self.assertEqual(fetch_now.main(), 1)
         self.assertIn("ERROR", self.log.read_text(encoding="utf-8"))
         self.assertIsNone(scheduler.last_run())

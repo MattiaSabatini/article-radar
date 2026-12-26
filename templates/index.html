@@ -63,6 +63,8 @@
   #banner { padding: 8px 12px; border-radius: 8px; margin-bottom: 12px;
             background: var(--card); border: 1px solid var(--line); display: none; }
   #banner.err { border-color: var(--bad); color: var(--bad); }
+  #downloadNotice { color: var(--bad); }
+  #downloadNotice:empty { display: none; }
   #voteNotice { position: fixed; z-index: 10; bottom: calc(16px + env(safe-area-inset-bottom, 0px));
                 left: 50%; transform: translateX(-50%); width: min(440px, calc(100% - 24px));
                 display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 16px;
@@ -210,11 +212,12 @@
       <span class="meta" id="count"></span>
     </div>
     <div class="meta" id="info"></div>
+    <div id="downloadNotice" role="alert"></div>
   </div>
 </header>
 
 <main>
-  <div id="banner"></div>
+  <div id="banner" role="status"></div>
   <div id="progress" hidden><div class="bar"><div class="fill" id="progressFill"></div></div><span id="progressText"></span></div>
   <!-- first start: the author's settings, filled in, to confirm or change (POST /api/setup) -->
   <section class="panel" id="setup" hidden>
@@ -1167,6 +1170,7 @@ function startPolling(initial = false) {
 // Choosing a tab (including Settings) un-selects the others: exactly one is selected at a time.
 function showView(name) {
   clearTimeout(window.searchTimer);
+  $("downloadNotice").textContent = "";
   view = name;
   $("sort").querySelector('[value="date"]').textContent = view === "saved" ? "Recently saved" : "Newest first";
   $("sort").querySelector('[value="date_asc"]').textContent = view === "saved" ? "First saved" : "Oldest first";
@@ -1232,15 +1236,28 @@ $("q").oninput = () => {
 $("q").onkeydown = (e) => { if (e.key === "Enter") { clearTimeout(window.searchTimer); load(); } };
 $("jfilter").onchange = () => load();
 $("sort").onchange = () => load();
-$("update").onclick = async () => { await api("/api/update", {}); startPolling(); };
-$("backfill").onclick = async () => {
-  if (!await save(true)) return;
-  await api("/api/backfill", {months: parseInt($("months").value, 10)}); startPolling();
+// Keep refusals visible even if a progress poll refreshes the banner for another job.
+async function requestDownload(url, data) {
+  const notice = $("downloadNotice");
+  notice.textContent = "";
+  try {
+    const result = await api(url, data);
+    if (result.started) return result;
+    notice.textContent = result.error || "The download did not start. Please try again.";
+  } catch {
+    notice.textContent = "Could not confirm the download. Check its status before trying again.";
+  }
+  return null;
+}
+$("update").onclick = async () => {
+  if (await requestDownload("/api/update", {})) startPolling();
 };
+$("backfill").onclick = () => save(true, Number($("months").value));
 $("addSeed").onclick = async () => {
-  const r = await api("/api/seed", {text: $("seedText").value});
-  if (r.error) { banner(r.error, true); return; }
-  $("seedText").value = ""; startPolling();
+  const input = $("seedText"), text = input.value;
+  if (!await requestDownload("/api/seed", {text})) return;
+  if (input.value === text) input.value = "";
+  startPolling();
 };
 async function saveSettings(url, data) {
   let result;
@@ -1255,12 +1272,12 @@ async function saveSettings(url, data) {
   return null;
 }
 
-async function save(quiet) {
+async function save(quiet, backfillMonths = null) {
   if (!cfg) { banner("Wait for settings to load before saving.", true); return false; }
   if ($("saveCfg").disabled) return false;
   $("saveCfg").disabled = true;
   const sentJournals = JSON.stringify(cfg.journals);
-  const saved = await saveSettings("/api/config", {
+  const settings = {
     categories: $("cats").value.split(","), journals: cfg.journals,
     openalex_api_key: $("okey").value, hide_below_score: $("hideBelow").value, new_days: $("newDays").value,
     auto_fetch_time: $("autoTime").value, fetch_on_start: $("fetchOnStart").checked,
@@ -1269,14 +1286,19 @@ async function save(quiet) {
     email_to: $("emailTo").value,
     smtp_host: $("smtpHost").value, smtp_port: $("smtpPort").value, smtp_security: $("smtpSec").value,
     smtp_user: $("smtpUser").value, smtp_password: $("smtpPass").value,
-    telegram_token: $("tgToken").value, telegram_chat_id: $("tgChat").value});
+    telegram_token: $("tgToken").value, telegram_chat_id: $("tgChat").value};
+  const backfill = backfillMonths !== null;
+  const result = backfill
+    ? await requestDownload("/api/backfill", {months: backfillMonths, settings})
+    : await saveSettings("/api/config", settings);
   $("saveCfg").disabled = false;
-  if (!saved) return false;  // leave the form and unsaved journal changes intact
+  if (!result) return false;  // leave the form and unsaved journal changes intact
+  if (backfill) startPolling();
   if (sentJournals !== JSON.stringify(cfg.journals)) {
     banner("The journal list changed while saving. Press Save settings again to include those edits.", true);
     return false;
   }
-  cfg = saved;
+  cfg = backfill ? result.settings : result;
   renderJournals();
   if (!quiet) { banner("Settings saved", false); load(); }
   return true;
@@ -1364,7 +1386,7 @@ async function loadDesktop() {
 }
 $("setupStart").onclick = async () => {
   $("setupStart").disabled = true;
-  const r = await saveSettings("/api/setup", {
+  const r = await requestDownload("/api/setup", {
     categories: $("setupCats").value, seeds: $("setupSeeds").value,
     daily: $("setupDaily").checked, auto_fetch_time: $("setupTime").value,
     fetch_on_start: $("setupOnStart").checked, desktop: $("setupDesktop").checked});

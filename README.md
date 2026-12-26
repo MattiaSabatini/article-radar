@@ -238,8 +238,10 @@ journal has its own look-back, in the `days` column of `journals.csv`:
   to 60 (`data/download_state.json`); for longer breaks use Backfill.
 - **Once a week the automatic task does a deep pass**: every journal 200 days back and arXiv 14 days (about 300
   OpenAlex requests, 3-5 minutes, in the scheduled task so you do not wait for it).
-- Manual, startup and scheduled downloads, Backfill and seed imports share an operating system
-  lock. Only one can run at a time. A skipped automatic run leaves the last run date unchanged
+- Manual, startup and scheduled downloads, first-time setup, Backfill and seed imports share an operating
+  system lock. Only one can run at a time. If another download is running, the app keeps your entries on
+  screen. Retry when it finishes. Setup and Backfill wait for your retry before saving any changes. You can
+  still read, search, vote and save papers. A skipped automatic run leaves the last run date unchanged
   and sends no digest. Background searches for missing abstracts use a separate lock so the
   daily download can still start. Restoring a backup requires both locks.
 - The files `data/download.lock` and `data/abstracts.lock` stay in place. Windows and Linux release
